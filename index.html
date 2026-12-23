@@ -1142,7 +1142,15 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
     </div>
     <div class="settings-row">
       <div><b>当前数据概况</b><div class="muted small" id="dataSummary"></div></div>
-      <button class="danger" id="clearData">清空全部数据</button>
+      <button class="danger" id="clearData">仅清空主数据</button>
+    </div>
+    <div class="settings-row">
+      <div><b>本地备份占用</b><div class="muted small" id="backupSummary">正在统计…</div></div>
+    </div>
+    <div id="backupList"></div>
+    <div class="settings-row">
+      <div><b>删除全部应用数据</b><div class="muted small">含主数据、导入/迁移备份、救援副本与事务标记，不可恢复</div></div>
+      <button class="danger" id="clearAllData">全部删除（含备份）</button>
     </div>
   </div>
 </section>
@@ -1223,6 +1231,19 @@ const SCHEDULE_LIMITS = { total: 5000, perTask: 500, perTaskDay: 100 };
 const AUDIT_MAX = 200;
 const MIGRATE_BACKUP_PREFIX = 'myTomato_pre_migrate_v6_';
 const MIGRATE_BACKUP_KEEP = 2;
+const PRE_IMPORT_BACKUP_KEY = 'myTomato_pre_import_backup';
+const IMPORT_SOURCE_BACKUP_KEY = 'myTomato_import_source_backup';
+const TXN_STATE_KEY = 'myTomato_txn_state';
+/* P1-11 导入上限：备份文件 8MB（正常多年数据远小于此；再大也无法在 localStorage 配额内
+   同时容纳主数据与导入前备份）。集合/字符串上限取宽松值，只拦极端值，不误杀正常积累。 */
+const IMPORT_MAX_BYTES = 8 * 1024 * 1024;
+/* 导入源文件全文只作留痕，超过 100 万字符不再另存一份（主数据与导入前备份仍完整保留），避免配额被源文件吃掉 */
+const IMPORT_SOURCE_BACKUP_MAX_CHARS = 1000000;
+const DATA_LIMITS = { tasks: 10000, sessions: 50000, subjects: 500, schedules: 5000, audit: 1000 };
+/* 单条记录上限：minutes 43200 = 30 天，与计时器 elapsed 的归一化钳制（86400*30 秒）对齐，
+   正向计时放满 30 天也不会自锁；跨度 366 天足够覆盖长暂停，极端跨度不再逐日展开冻结统计。 */
+const SESSION_MAX_MINUTES = 43200;
+const SESSION_MAX_SPAN_MS = 366 * 24 * 3600 * 1000;
 const HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 // 注意：HHMM_RE 必须早于 load() 声明——normalizeState → normalizeSchedule 在加载期就会用到（TDZ）
 
@@ -1248,7 +1269,7 @@ const BG_LEGACY_MAP = { morning: 'morning_study', night: 'night_study', banner: 
 function normalizeBgKey(v) {
   if (v == null || typeof v !== 'string') return 'solid';
   if (BG_OPTIONS.includes(v)) return v;
-  if (BG_LEGACY_MAP[v]) return BG_LEGACY_MAP[v];
+  if (Object.prototype.hasOwnProperty.call(BG_LEGACY_MAP, v)) return BG_LEGACY_MAP[v]; // '__proto__' 等不能命中原型
   return 'solid';
 }
 
@@ -1332,10 +1353,13 @@ function splitSessionByDay(session) {
     return [{ date: startDay, minutes: mins, session }];
   }
   const totalMs = end.getTime() - start.getTime();
+  // 极端跨度（导入校验本会拒绝）不逐日展开，避免统计冻结；按记录日期记单段
+  if (totalMs > SESSION_MAX_SPAN_MS) return [{ date: session.date, minutes: mins, session }];
   const segments = [];
   let cursor = new Date(start.getTime());
   let remaining = mins;
-  while (cursor < end) {
+  let guard = 0;
+  while (cursor < end && guard++ <= 400) {
     const nextMid = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate() + 1, 0, 0, 0, 0);
     const segEnd = nextMid < end ? nextMid : end;
     const dStr = localDateStr(cursor);
@@ -1385,24 +1409,40 @@ function createDefaultState() {
   };
 }
 
+/* P1-11 未知字段白名单：导入/加载的数据只保留已知字段，未知字段（含 __proto__ 等）
+   一律剥离，不再随保存与导出长期传播、占用配额。v5/v6 合法字段都在表内，不会误杀。 */
+const TASK_FIELDS = ['id', 'name', 'content', 'subject', 'subjectId', 'priority', 'due', 'estimate', 'done', 'archived', 'completed', 'created'];
+const SESSION_FIELDS = ['id', 'date', 'minutes', 'mode', 'taskId', 'subject', 'subjectId', 'taskName', 'isManual', 'createdAt', 'scheduleId', 'startedAt', 'endedAt'];
+const SUBJECT_FIELDS = ['id', 'name', 'color', 'enabled', 'archived', 'builtIn'];
+const SETTINGS_FIELDS = ['dailyGoal', 'weeklyGoal', 'focus', 'brk', 'longBreak', 'longEvery', 'color', 'theme', 'bg'];
+const TIMER_FIELDS = ['mode', 'phase', 'running', 'startedAt', 'sessionStartAt', 'remaining', 'elapsed', 'planned', 'taskId', 'subject', 'subjectId', 'pomodoroCount', 'scheduleId'];
+const SCHEDULE_FIELDS = ['id', 'taskId', 'taskName', 'subject', 'subjectId', 'date', 'mode', 'startTime', 'endTime', 'plannedMinutes', 'status', 'note', 'createdAt', 'updatedAt', 'doneAt', 'doneVia', 'doneBySessionId', 'closedAt', 'closedBy', 'cancelReason', 'orphaned', 'staleAutoDone', 'revisions', 'audit'];
+function pickFields(obj, fields) {
+  const o = {};
+  if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+    fields.forEach(k => { if (Object.prototype.hasOwnProperty.call(obj, k)) o[k] = obj[k]; });
+  }
+  return o;
+}
+
 function normalizeState(raw) {
   const base = createDefaultState();
   if (!raw || typeof raw !== 'object') return base;
-  // P0-1：先拷贝到新对象，避免 Object.assign(base, raw) 把 base.settings 的默认值引用整个换掉
-  const s = Object.assign({}, base, raw);
+  // 只按白名单组装顶层结构，未知顶层字段直接丢弃（也不用 Object.assign 吞 __proto__）
+  const s = { schemaVersion: SCHEMA_VERSION, tasks: [], schedules: [], sessions: [], subjects: [], settings: {}, timer: null };
   // 任务归一化：旧数据可能没有 content / archived 字段
   // 只补齐缺失字段，绝不改变 id、完成状态、created 等既有数据
   s.tasks = Array.isArray(raw.tasks) ? raw.tasks.map(t => {
-    const o = (t && typeof t === 'object') ? { ...t } : {};
+    const o = pickFields(t, TASK_FIELDS);
     if (typeof o.content !== 'string') o.content = '';   // 旧任务无 content → 补空字符串
     o.done = !!o.done;                                    // 保留原完成状态（仅做布尔归一）
     o.archived = !!o.archived;                            // 旧任务默认不归档
     if (typeof o.name !== 'string') o.name = String(o.name || '');
     return o;
   }) : [];
-  s.sessions = Array.isArray(raw.sessions) ? raw.sessions.map(r => ({ ...r })) : [];
+  s.sessions = Array.isArray(raw.sessions) ? raw.sessions.map(r => pickFields(r, SESSION_FIELDS)) : [];
   // P0-1：settings 以默认值为底合并，缺失/非法字段一律回落默认值并收敛到合法区间
-  s.settings = Object.assign({}, base.settings, (raw.settings && typeof raw.settings === 'object') ? raw.settings : {});
+  s.settings = Object.assign({}, base.settings, pickFields(raw.settings, SETTINGS_FIELDS));
   const clampNum = (v, def, min, max) => {
     // null / 空串 / undefined 视为“没有设置”，回落默认值（Number(null)===0 会把它们误判成 0）
     if (v === null || v === undefined || v === '') return def;
@@ -1417,6 +1457,9 @@ function normalizeState(raw) {
   s.settings.longBreak = Math.round(clampNum(s.settings.longBreak, 15, 1, 120));
   s.settings.longEvery = Math.round(clampNum(s.settings.longEvery, 4, 2, 10));
   s.settings.bg = normalizeBgKey(s.settings.bg);
+  // 主题/强调色收敛到合法值：非法值回退默认，绝不把任意字符串拼进样式
+  if (!['library', 'night', 'campus'].includes(s.settings.theme)) s.settings.theme = 'library';
+  if (!isHexColor(s.settings.color)) s.settings.color = s.settings.theme === 'night' ? '#D5AD68' : '#355B50';
 
   // P0-2 配套：计时器结构归一，避免旧数据/异常备份产生 NaN 或缺失字段
   // V1.3：即使 raw.timer 缺失（例如导入了不含 timer 的备份），也构造一个空闲计时器，
@@ -1427,7 +1470,7 @@ function normalizeState(raw) {
       mode: 'pomodoro', phase: 'focus', running: false, startedAt: null,
       sessionStartAt: null, remaining: focusSec, elapsed: 0, planned: focusSec,
       taskId: '', subject: '', subjectId: '', pomodoroCount: 0, scheduleId: ''
-    }, (raw.timer && typeof raw.timer === 'object') ? raw.timer : {});
+    }, pickFields(raw.timer, TIMER_FIELDS));
     t.mode = ['pomodoro', 'countdown', 'stopwatch'].includes(t.mode) ? t.mode : 'pomodoro';
     t.phase = ['focus', 'break', 'longBreak'].includes(t.phase) ? t.phase : 'focus';
     t.running = !!t.running;
@@ -1448,7 +1491,7 @@ function normalizeState(raw) {
   } else {
     // 有 subjects 就必须按原样归一：空数组保持为空，缺 id 绝不生成随机 id（交给 validateState 拒绝）
     s.subjects = raw.subjects.map(x => {
-      const o = (x && typeof x === 'object' && !Array.isArray(x)) ? { ...x } : {};
+      const o = pickFields(x, SUBJECT_FIELDS);
       // 只把 undefined/null 补成空串；数字等非字符串原样保留，交给 validateState 拒绝（不做类型强转）
       if (o.id === undefined || o.id === null) o.id = '';
       if (o.name === undefined || o.name === null) o.name = '';
@@ -1626,7 +1669,7 @@ function compareMigration(oldP, next) {
   if (ot.length !== nt.length) diffs.push(`任务数量由 ${ot.length} 变为 ${nt.length}`);
   for (let i = 0; i < Math.min(ot.length, nt.length); i++) {
     const a = ot[i] || {}, b = nt[i] || {};
-    Object.keys(a).forEach(k => {
+    Object.keys(a).filter(k => TASK_FIELDS.includes(k)).forEach(k => { // 未知字段被白名单剥离属预期，不算被改
       if (allowFill[k] && (a[k] === undefined || a[k] === null || a[k] === '')) return;
       if ((k === 'done' || k === 'archived') && !!a[k] === !!b[k]) return;
       if (JSON.stringify(a[k]) !== JSON.stringify(b[k])) diffs.push(`任务 ${a.id || i} 的字段 ${k} 被改变`);
@@ -1638,7 +1681,7 @@ function compareMigration(oldP, next) {
   if (os.length !== ns.length) diffs.push(`专注记录数量由 ${os.length} 变为 ${ns.length}`);
   for (let i = 0; i < Math.min(os.length, ns.length); i++) {
     const a = os[i] || {}, b = ns[i] || {};
-    Object.keys(a).forEach(k => {
+    Object.keys(a).filter(k => SESSION_FIELDS.includes(k)).forEach(k => {
       if (allowFill[k] && (a[k] === undefined || a[k] === null || a[k] === '')) return;
       if (JSON.stringify(a[k]) !== JSON.stringify(b[k])) diffs.push(`记录 ${a.id || i} 的字段 ${k} 被改变`);
     });
@@ -1670,12 +1713,13 @@ function compareMigration(oldP, next) {
     const [min, max] = ranges[k];
     if (Number.isFinite(v) && v >= min && v <= max && Number(ns2[k]) !== v) diffs.push(`设置 ${k} 被改变`);
   });
-  if (os2.theme !== undefined && os2.theme !== ns2.theme) diffs.push('设置 theme 被改变');
-  if (os2.color !== undefined && os2.color !== ns2.color) diffs.push('设置 color 被改变');
+  // 非法 theme/color 被归一化回退默认属预期修复；合法值被改才算差异
+  if (os2.theme !== undefined && ['library', 'night', 'campus'].includes(os2.theme) && os2.theme !== ns2.theme) diffs.push('设置 theme 被改变');
+  if (os2.color !== undefined && isHexColor(os2.color) && os2.color !== ns2.color) diffs.push('设置 color 被改变');
 
   if (oldP.timer && typeof oldP.timer === 'object') {
     const a = oldP.timer, b = next.timer || {};
-    Object.keys(a).forEach(k => {
+    Object.keys(a).filter(k => TIMER_FIELDS.includes(k)).forEach(k => {
       if (allowFill[k] && (a[k] === undefined || a[k] === null || a[k] === '')) return;
       // sessionStartAt 旧 ISO 字符串 → 数字毫秒属预期类型统一，只要时刻相同就不算被改变
       if (k === 'sessionStartAt' && normalizeSessionStartAt(a[k]) === normalizeSessionStartAt(b[k])) return;
@@ -1683,6 +1727,82 @@ function compareMigration(oldP, next) {
     });
   }
   return diffs;
+}
+
+/* P1-11 上限校验（validateState / validateRawState 共用）：只拦极端值。
+   注意这两条校验也用于本地加载，上限必须宽于应用自身能生成的数据，否则会自锁：
+   minutes 上限对齐 elapsed 钳制的 30 天；settings 数值只做宽松 sanity 检查，
+   精确区间由 normalizeState 钳制（旧版本界面曾保存过越界值，不能因此进保护态）。 */
+function dataLimitErrors(obj) {
+  const errors = [];
+  [['tasks', '任务'], ['sessions', '记录'], ['subjects', '科目'], ['schedules', '计划']].forEach(([k, label]) => {
+    if (Array.isArray(obj[k]) && obj[k].length > DATA_LIMITS[k]) {
+      errors.push(`${label}数量 ${obj[k].length} 超过上限 ${DATA_LIMITS[k]}`);
+    }
+  });
+  if (Array.isArray(obj.schedules)) {
+    obj.schedules.forEach(sc => {
+      if (!sc || typeof sc !== 'object') return;
+      ['revisions', 'audit'].forEach(k => {
+        if (Array.isArray(sc[k]) && sc[k].length > DATA_LIMITS.audit) {
+          errors.push(`计划 ${sc.id || '(无 id)'} 的 ${k} 数量超过上限 ${DATA_LIMITS.audit}`);
+        }
+      });
+    });
+  }
+  return errors;
+}
+function settingsErrors(st) {
+  const errors = [];
+  if (st === undefined || st === null) return errors; // 缺失时归一化补默认值
+  if (typeof st !== 'object' || Array.isArray(st)) return ['settings 不是对象'];
+  ['dailyGoal', 'weeklyGoal', 'focus', 'brk', 'longBreak', 'longEvery'].forEach(k => {
+    if (st[k] === undefined) return;
+    if (typeof st[k] !== 'number' || !Number.isFinite(st[k]) || st[k] < -1000 || st[k] > 100000) {
+      errors.push(`settings.${k} 不是合理范围内的数字`);
+    }
+  });
+  ['color', 'theme', 'bg'].forEach(k => {
+    if (st[k] === undefined) return;
+    if (typeof st[k] !== 'string' || st[k].length > 64) errors.push(`settings.${k} 不是短字符串`);
+  });
+  return errors;
+}
+function sessionLimitErrors(r) {
+  const errors = [];
+  if (!r || typeof r !== 'object') return errors;
+  const label = `记录 ${r.id || '(无 id)'}`;
+  if (typeof r.minutes === 'number' && Number.isFinite(r.minutes) && r.minutes > SESSION_MAX_MINUTES) {
+    errors.push(`${label} 的 minutes 超过上限 ${SESSION_MAX_MINUTES}`);
+  }
+  const sMs = (typeof r.startedAt === 'string' && r.startedAt.trim()) ? new Date(r.startedAt).getTime() : NaN;
+  const eMs = (typeof r.endedAt === 'string' && r.endedAt.trim()) ? new Date(r.endedAt).getTime() : NaN;
+  const cMs = (typeof r.createdAt === 'string' && r.createdAt.trim()) ? new Date(r.createdAt).getTime() : NaN;
+  const MIN_MS = Date.UTC(1970, 0, 1), MAX_MS = Date.UTC(2100, 0, 1);
+  [['startedAt', sMs], ['endedAt', eMs], ['createdAt', cMs]].forEach(([k, ms]) => {
+    if (!isNaN(ms) && (ms < MIN_MS || ms > MAX_MS)) errors.push(`${label} 的 ${k} 超出合理年份范围`);
+  });
+  if (!isNaN(sMs) && !isNaN(eMs) && eMs >= sMs) {
+    const spanMs = eMs - sMs;
+    if (spanMs > SESSION_MAX_SPAN_MS) {
+      errors.push(`${label} 的起止跨度超过 366 天`);
+    } else if (typeof r.minutes === 'number' && Number.isFinite(r.minutes)) {
+      /* 一致性：计时记录 minutes 不超过墙钟跨度（暂停只会更小）；
+         补录允许手填实际时长、界面上限 1440，故容忍 minutes<=1440 的偏差，不误杀现有补录。 */
+      if (r.minutes > Math.max(1440, spanMs / 60000 + 2)) {
+        errors.push(`${label} 的 minutes 与起止区间不一致`);
+      }
+    }
+    // date：补录记开始日、计时记结束日，跨午夜两者都合法；再容忍时区变化带来的 ±1 天
+    if (isValidDateStr(r.date)) {
+      const startDay = localDateStr(new Date(sMs));
+      const endDay = localDateStr(new Date(eMs));
+      if (r.date < dateMinus(startDay, 1) || r.date > dateMinus(endDay, -1)) {
+        errors.push(`${label} 的 date 与起止时间不一致`);
+      }
+    }
+  }
+  return errors;
 }
 
 /* 结构校验：返回 { ok, errors, warnings }；错误=阻断写入，警告=仅提示 */
@@ -1694,6 +1814,8 @@ function validateState(obj) {
     if (!Array.isArray(obj[k])) errors.push(`${k} 不是数组`);
   });
   if (errors.length) return { ok: false, errors, warnings };
+  dataLimitErrors(obj).forEach(e => errors.push(e));
+  settingsErrors(obj.settings).forEach(e => errors.push(e));
 
   const checkIds = (arr, label) => {
     const seen = new Set();
@@ -1739,6 +1861,7 @@ function validateState(obj) {
   });
 
   obj.sessions.forEach(r => {
+    sessionLimitErrors(r).forEach(e => errors.push(e));
     if (typeof r.scheduleId !== 'string') { errors.push(`记录 ${r.id}: scheduleId 不是字符串`); return; }
     if (!r.scheduleId) return;
     const sch = obj.schedules.find(x => x.id === r.scheduleId);
@@ -1768,12 +1891,15 @@ function validateRawState(obj) {
     if (!Array.isArray(obj[k])) errors.push(`${k} 不是数组`);
   });
   if (errors.length) return { ok: false, errors, warnings };
+  dataLimitErrors(obj).forEach(e => errors.push(e));
+  settingsErrors(obj.settings).forEach(e => errors.push(e));
 
   const isPlain = v => !!v && typeof v === 'object' && !Array.isArray(v);
   const isText = v => typeof v === 'string';
   const isBool = v => v === true || v === false;
   const isNum = v => typeof v === 'number' && Number.isFinite(v);
   const timeMs = v => (isText(v) && v.trim() && !isNaN(new Date(v).getTime())) ? new Date(v).getTime() : NaN;
+  const tooLong = (v, max) => isText(v) && v.length > max;
   const seen = new Set();
   const uniq = (id, label) => {
     const k = label + '|' + id;
@@ -1801,6 +1927,11 @@ function validateRawState(obj) {
     if (!isBool(t.archived)) errors.push(`任务 ${t.id} 的 archived 不是布尔值`);
     if (!(t.completed === null || isText(t.completed))) errors.push(`任务 ${t.id} 的 completed 只能是 null 或字符串`);
     if (!isText(t.created)) errors.push(`任务 ${t.id} 的 created 不是字符串`);
+    if (tooLong(t.name, 1000) || tooLong(t.content, 50000) || tooLong(t.subject, 200)
+      || tooLong(t.priority, 50) || tooLong(t.completed, 64) || tooLong(t.created, 64)) {
+      errors.push(`任务 ${t.id} 的文本字段过长`);
+    }
+    if (isNum(t.estimate) && Math.abs(t.estimate) > 1000000) errors.push(`任务 ${t.id} 的 estimate 超出合理范围`);
   });
 
   /* ---- Subject：id/name/color + 三个布尔字段都必须自带，缺失不许用默认值补 ---- */
@@ -1818,6 +1949,7 @@ function validateRawState(obj) {
       if (!isBool(x.enabled)) errors.push(`科目 ${x.id} 的 enabled 不是布尔值`);
       if (!isBool(x.archived)) errors.push(`科目 ${x.id} 的 archived 不是布尔值`);
       if (!isBool(x.builtIn)) errors.push(`科目 ${x.id} 的 builtIn 不是布尔值`);
+      if (tooLong(x.name, 200)) errors.push(`科目 ${x.id} 的名称过长`);
     });
   }
 
@@ -1841,6 +1973,10 @@ function validateRawState(obj) {
     if (isNaN(timeMs(r.createdAt))) errors.push(`记录 ${r.id} 的 createdAt 缺失或不是合法时间`);
     if (!isText(r.scheduleId)) errors.push(`记录 ${r.id} 缺少 scheduleId 或不是字符串`);
     else if (r.scheduleId && !isSafeId(r.scheduleId)) errors.push(`记录 ${r.id} 的 scheduleId 含非法字符`);
+    if (tooLong(r.mode, 32) || tooLong(r.subject, 200) || tooLong(r.taskName, 1000)) {
+      errors.push(`记录 ${r.id} 的文本字段过长`);
+    }
+    sessionLimitErrors(r).forEach(e => errors.push(e));
     const sMs = timeMs(r.startedAt), eMs = timeMs(r.endedAt);
     if (isNaN(sMs)) errors.push(`记录 ${r.id} 的 startedAt 缺失或不是合法时间`);
     if (isNaN(eMs)) errors.push(`记录 ${r.id} 的 endedAt 缺失或不是合法时间`);
@@ -1867,6 +2003,18 @@ function validateRawState(obj) {
     if (!isBool(s.staleAutoDone)) errors.push(`计划 ${s.id} 的 staleAutoDone 不是布尔值`);
     if (!(s.doneAt === null || !isNaN(timeMs(s.doneAt)))) errors.push(`计划 ${s.id} 的 doneAt 只能是 null 或合法时间`);
     if (!(s.closedAt === null || !isNaN(timeMs(s.closedAt)))) errors.push(`计划 ${s.id} 的 closedAt 只能是 null 或合法时间`);
+    if (tooLong(s.taskName, 1000) || tooLong(s.subject, 200) || tooLong(s.note, 5000)
+      || tooLong(s.cancelReason, 1000) || tooLong(s.doneVia, 32) || tooLong(s.closedBy, 32)) {
+      errors.push(`计划 ${s.id} 的文本字段过长`);
+    }
+    if (Array.isArray(s.audit)) {
+      s.audit.forEach(a => {
+        if (!a || typeof a !== 'object') return;
+        let detailLen = 0;
+        try { detailLen = JSON.stringify(a.detail || {}).length; } catch (_) { detailLen = Infinity; }
+        if (detailLen > 10000 || tooLong(a.type, 100)) errors.push(`计划 ${s.id} 的审计记录过大`);
+      });
+    }
   });
 
   /* ---- timer：出现即按实际 Schema 严格检查；整体缺失=空闲默认，subjectId 允许缺失 ---- */
@@ -1892,6 +2040,11 @@ function validateRawState(obj) {
       ['taskId', 'scheduleId'].forEach(k => {
         if (isText(t[k]) && t[k] && !isSafeId(t[k])) errors.push(`timer.${k} 含非法字符`);
       });
+      if (isNum(t.remaining) && t.remaining > 172800) errors.push('timer.remaining 超出合理范围');
+      if (isNum(t.planned) && t.planned > 172800) errors.push('timer.planned 超出合理范围');
+      if (isNum(t.elapsed) && t.elapsed > 86400 * 366) errors.push('timer.elapsed 超出合理范围');
+      if (isNum(t.pomodoroCount) && t.pomodoroCount > 9999) errors.push('timer.pomodoroCount 超出合理范围');
+      if (tooLong(t.subject, 200)) errors.push('timer.subject 过长');
       if (t.subjectId !== undefined && !isText(t.subjectId)) errors.push('timer.subjectId 不是字符串');
       else if (isText(t.subjectId) && t.subjectId && !isSafeId(t.subjectId)) errors.push('timer.subjectId 含非法字符');
     }
@@ -2356,14 +2509,24 @@ const __mtTxnModule = (() => {
     };
 
     // 1) 导入前备份（回读全等）
-    try { localStorage.setItem('myTomato_pre_import_backup', previous); }
+    try { localStorage.setItem(PRE_IMPORT_BACKUP_KEY, previous); }
     catch (e) { return { ok: false, state: 'unconfirmed', D: false, R: false, W: false, error: '导入前备份写入失败：' + ((e && e.message) || e) }; }
     let backupBack = null;
-    try { backupBack = localStorage.getItem('myTomato_pre_import_backup'); } catch (_) { backupBack = null; }
+    try { backupBack = localStorage.getItem(PRE_IMPORT_BACKUP_KEY); } catch (_) { backupBack = null; }
     if (backupBack !== previous) {
       return { ok: false, state: 'unconfirmed', D: false, R: false, W: false, error: '导入前备份回读不一致，已终止（未写入主数据）' };
     }
-    if (opts.sourceText) { try { localStorage.setItem('myTomato_import_source_backup', opts.sourceText); } catch (_) {} }
+    // 导入源全文只作留痕：超过上限不再另存（并清掉旧的，避免误以为是本次源文件），
+    // 主数据与导入前备份不受影响；已保存的可在设置页查看占用并删除（P1-12）
+    if (opts.sourceText) {
+      try {
+        if (opts.sourceText.length <= IMPORT_SOURCE_BACKUP_MAX_CHARS) {
+          localStorage.setItem(IMPORT_SOURCE_BACKUP_KEY, opts.sourceText);
+        } else {
+          localStorage.removeItem(IMPORT_SOURCE_BACKUP_KEY);
+        }
+      } catch (_) {}
+    }
 
     // 2) 写入 writing 标记
     const wRes = writeTxnMarker(baseMarker);
@@ -2842,7 +3005,7 @@ function isValidTimeStr(s) {
    任何缺失/非法值都原样保留，由 validateScheduleRecord 拒绝（绝不静默修复） */
 function normalizeSchedule(raw) {
   if (!raw || typeof raw !== 'object') return null;
-  const o = { ...raw };
+  const o = pickFields(raw, SCHEDULE_FIELDS);
   const str = v => (typeof v === 'string' ? v : '');
   o.id = str(o.id);
   o.taskId = str(o.taskId);
@@ -2865,8 +3028,16 @@ function normalizeSchedule(raw) {
   o.cancelReason = str(o.cancelReason);
   if (o.orphaned === undefined || o.orphaned === null) o.orphaned = false;
   if (o.staleAutoDone === undefined || o.staleAutoDone === null) o.staleAutoDone = false;
-  if (Array.isArray(o.revisions)) o.revisions = o.revisions.slice(-AUDIT_MAX);
-  if (Array.isArray(o.audit)) o.audit = o.audit.slice(-AUDIT_MAX);
+  if (Array.isArray(o.revisions)) {
+    o.revisions = o.revisions.slice(-AUDIT_MAX).map(r => {
+      const e = pickFields(r, ['at', 'reason', 'note', 'before', 'after']);
+      ['before', 'after'].forEach(k => { e[k] = pickFields(e[k], ['date', 'mode', 'startTime', 'endTime', 'plannedMinutes']); });
+      return e;
+    });
+  }
+  if (Array.isArray(o.audit)) {
+    o.audit = o.audit.slice(-AUDIT_MAX).map(a => pickFields(a, ['at', 'type', 'actor', 'detail']));
+  }
   return o;
 }
 
@@ -3595,6 +3766,19 @@ function addSubject(name, color) {
   if (!save()) return null;
   toast(`已新增科目：${clean}`);
   return item;
+}
+
+/* P1-2 科目聚合必须用 Map：科目名可以是 __proto__/constructor/toString，
+   普通 {} 以名称为键会污染原型或让该科目统计消失。 */
+function aggregateSubjectMinutes(segs) {
+  const map = new Map();
+  (segs || []).forEach(seg => {
+    const name = getSubjectDisplayName(seg.session);
+    const key = seg.session.subjectId || name;
+    if (!map.has(key)) map.set(key, { name, minutes: 0, color: getSubjectColor(key) });
+    map.get(key).minutes += seg.minutes;
+  });
+  return Array.from(map.values()).filter(e => e.minutes > 0).sort((a, b) => b.minutes - a.minutes);
 }
 
 /* ========== 统计状态变量 ========== */
@@ -4670,14 +4854,7 @@ function renderStats() {
   document.getElementById('timelineViewWrap').style.display = statsState.view === 'timeline' ? 'block' : 'none';
 
   if (statsState.view === 'dist') {
-    const map = {};
-    segs.forEach(seg => {
-      const name = getSubjectDisplayName(seg.session);
-      const key = seg.session.subjectId || name;
-      if (!map[key]) map[key] = { name, minutes: 0, color: getSubjectColor(key) };
-      map[key].minutes += seg.minutes;
-    });
-    const entries = Object.values(map).filter(e => e.minutes > 0).sort((a, b) => b.minutes - a.minutes);
+    const entries = aggregateSubjectMinutes(segs);
     drawSubjectPie('subjectPieCanvas', entries, total);
     document.getElementById('pieTotalLine').textContent = `总计 ${fmtMin(total)}`;
     document.getElementById('subjectDualLegend').innerHTML = entries.length
@@ -4979,6 +5156,8 @@ function renderSettings() {
     schemaEl.textContent = parts.join(' · ');
   }
   refreshMigrateRestoreButton();
+  refreshPreImportRestoreButton();
+  renderBackupList();
 
   const sortedSubjs = [...state.subjects].sort((a, b) => (a.archived ? 1 : 0) - (b.archived ? 1 : 0));
   document.getElementById('subjectMgrList').innerHTML = sortedSubjs.map(s => {
@@ -5047,8 +5226,9 @@ document.getElementById('addSubjectBtn').onclick = () => {
   if (addSubject(nameInp.value, colorInp.value)) nameInp.value = '';
 };
 document.getElementById('saveGoals').onclick = () => {
-  state.settings.dailyGoal = +document.getElementById('dailyGoal').value || 4;
-  state.settings.weeklyGoal = +document.getElementById('weeklyGoal').value || 25;
+  // 与归一化同一区间钳制，避免保存越界值（P1-11）
+  state.settings.dailyGoal = Math.min(24, Math.max(0.5, +document.getElementById('dailyGoal').value || 4));
+  state.settings.weeklyGoal = Math.min(168, Math.max(1, +document.getElementById('weeklyGoal').value || 25));
   if (save()) toast('学习目标已保存');
 };
 document.getElementById('studyThemeChoices').onclick = e => {
@@ -5075,9 +5255,9 @@ document.getElementById('themeChoices').onclick = e => {
   applyTheme(); if (save()) toast('主题颜色已更新');
 };
 document.getElementById('saveTimerDefaults').onclick = () => {
-  state.settings.focus = Math.max(1, +document.getElementById('defaultFocus').value || 25);
-  state.settings.brk = Math.max(1, +document.getElementById('defaultBreak').value || 5);
-  state.settings.longBreak = Math.max(1, +document.getElementById('defaultLongBreak').value || 15);
+  state.settings.focus = Math.min(600, Math.max(1, +document.getElementById('defaultFocus').value || 25));
+  state.settings.brk = Math.min(90, Math.max(1, +document.getElementById('defaultBreak').value || 5));
+  state.settings.longBreak = Math.min(120, Math.max(1, +document.getElementById('defaultLongBreak').value || 15));
   syncTimerInputs();
   // 与 updateTimerSetting 同一口径：本轮已开始（含暂停）不重置，新默认值下一轮生效（P1-5）
   const roundStarted = isRoundStarted(state.timer);
@@ -5100,6 +5280,85 @@ function checkDue() {
   }
 }
 
+/* ========== P1-12 本地备份占用与删除 ========== */
+function backupLabelForKey(key) {
+  if (key === PRE_IMPORT_BACKUP_KEY) return '导入前备份';
+  if (key === IMPORT_SOURCE_BACKUP_KEY) return '导入源文件备份';
+  if (key === TXN_STATE_KEY) return '事务标记';
+  if (key.indexOf(MIGRATE_BACKUP_PREFIX) === 0) return '迁移前备份';
+  if (key.indexOf(RESCUE_KEY_PREFIX) === 0) return '救援副本';
+  return null;
+}
+function listBackupEntries() {
+  const out = [];
+  try {
+    Object.keys(localStorage).forEach(key => {
+      const label = backupLabelForKey(key);
+      if (!label) return;
+      let chars = 0;
+      try { chars = (localStorage.getItem(key) || '').length; } catch (_) {}
+      out.push({ key, label, chars });
+    });
+  } catch (_) {}
+  return out.sort((a, b) => a.label.localeCompare(b.label) || a.key.localeCompare(b.key));
+}
+function formatStorageSize(chars) {
+  const bytes = Math.max(0, Number(chars) || 0) * 2; // localStorage 按 UTF-16 存储，占用约为字符数×2
+  if (bytes < 1024) return bytes + ' B';
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+  return (bytes / 1024 / 1024).toFixed(2) + ' MB';
+}
+function renderBackupList() {
+  const listEl = document.getElementById('backupList');
+  const sumEl = document.getElementById('backupSummary');
+  if (!listEl || !sumEl) return;
+  const entries = listBackupEntries();
+  const totalChars = entries.reduce((a, e) => a + e.chars, 0);
+  let mainChars = 0;
+  try { mainChars = (localStorage.getItem(KEY) || '').length; } catch (_) {}
+  sumEl.textContent = entries.length
+    ? `共 ${entries.length} 份备份，约 ${formatStorageSize(totalChars)}（主数据约 ${formatStorageSize(mainChars)}，不含在内）`
+    : `暂无本地备份（主数据约 ${formatStorageSize(mainChars)}）`;
+  listEl.innerHTML = entries.map(e => `
+    <div class="settings-row">
+      <div><b>${escapeHtml(e.label)}</b><div class="muted small">约 ${formatStorageSize(e.chars)}</div></div>
+      <button class="secondary" data-del-backup="${escapeHtml(e.key)}">删除这份</button>
+    </div>`).join('');
+}
+/* 只允许删除已识别的备份键；删除后回读确认。确认弹窗由调用方负责。 */
+function deleteBackupKey(key) {
+  if (!backupLabelForKey(key)) return false;
+  try { localStorage.removeItem(key); } catch (_) { return false; }
+  try { return localStorage.getItem(key) === null; } catch (_) { return false; }
+}
+/* 删除全部应用数据：主数据 + 所有 myTomato_ 前缀键（备份/救援/事务标记）。
+   不做确认（调用方双重确认后才调用）；逐个删除并回读核对，返回剩余键。 */
+function clearAllAppData() {
+  let keys = [];
+  try { keys = Object.keys(localStorage).filter(k => k.indexOf('myTomato_') === 0); } catch (_) {}
+  if (!keys.includes(KEY)) keys.push(KEY);
+  keys.forEach(k => { try { localStorage.removeItem(k); } catch (_) {} });
+  let remaining = [];
+  try { remaining = Object.keys(localStorage).filter(k => k.indexOf('myTomato_') === 0); } catch (_) {}
+  return { ok: remaining.length === 0, removed: keys.length - remaining.length, remaining };
+}
+document.getElementById('backupList').onclick = e => {
+  const btn = e.target && e.target.closest ? e.target.closest('[data-del-backup]') : null;
+  if (!btn) return;
+  const key = btn.dataset.delBackup;
+  const label = backupLabelForKey(key) || '备份';
+  const extra = key === TXN_STATE_KEY
+    ? '\n注意：事务标记用于导入中断后的恢复核对，删除后将无法按标记核对。'
+    : '\n删除后将无法用这份备份恢复数据。';
+  if (!confirm(`确定删除这份「${label}」吗？${extra}`)) return;
+  if (deleteBackupKey(key)) {
+    toast(`已删除「${label}」`);
+  } else {
+    toast(`删除「${label}」失败，请重试`);
+  }
+  renderBackupList(); refreshPreImportRestoreButton(); refreshMigrateRestoreButton();
+};
+
 document.getElementById('exportData').onclick = () => {
   const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
@@ -5112,7 +5371,7 @@ document.getElementById('exportData').onclick = () => {
 document.getElementById('importDataBtn').onclick = () => document.getElementById('importFile').click();
 function refreshPreImportRestoreButton() {
   const b = document.getElementById('restorePreImportBtn');
-  if (b) b.style.display = localStorage.getItem('myTomato_pre_import_backup') ? 'inline-block' : 'none';
+  if (b) b.style.display = localStorage.getItem(PRE_IMPORT_BACKUP_KEY) ? 'inline-block' : 'none';
 }
 refreshPreImportRestoreButton();
 
@@ -5166,7 +5425,7 @@ document.getElementById('restoreMigrateBtn').onclick = () => {
   } catch (e) { toast('迁移前备份已损坏或校验未通过，无法恢复：' + ((e && e.message) || '')); }
 };
 document.getElementById('restorePreImportBtn').onclick = () => {
-  const backup = localStorage.getItem('myTomato_pre_import_backup');
+  const backup = localStorage.getItem(PRE_IMPORT_BACKUP_KEY);
   if (!backup) { toast('没有可恢复的导入前备份'); refreshPreImportRestoreButton(); return; }
   if (!confirm('将恢复最近一次导入前的数据，并覆盖当前数据。确定继续吗？')) return;
   try {
@@ -5207,7 +5466,11 @@ document.getElementById('importFile').onchange = async e => {
   if (!f) { e.target.value = ''; return; }
   e.target.value = '';
   try {
+    if (f.size > IMPORT_MAX_BYTES) {
+      throw new Error(`备份文件过大（${(f.size / 1024 / 1024).toFixed(1)} MB），上限 ${IMPORT_MAX_BYTES / 1024 / 1024} MB，已拒绝导入`);
+    }
     const text = await f.text();
+    if (text.length > IMPORT_MAX_BYTES) throw new Error('备份文件过大，已拒绝导入');
     let raw;
     try { raw = JSON.parse(text); }
     catch (_) { throw new Error('JSON 解析失败'); }
@@ -5294,9 +5557,23 @@ document.getElementById('clearData').onclick = () => {
     location.reload();
     return;
   }
-  if (confirm('确定清空所有任务、专注记录和设置吗？此操作不可撤销。')) {
+  if (confirm('确定仅清空主数据（所有任务、专注记录和设置）吗？\n本地备份与救援副本会保留，可在下方逐份删除。此操作不可撤销。')) {
     localStorage.removeItem(KEY);
     location.reload();
+  }
+};
+document.getElementById('clearAllData').onclick = () => {
+  const entries = listBackupEntries();
+  const totalChars = entries.reduce((a, e) => a + e.chars, 0);
+  if (!confirm(`将删除全部应用数据：主数据 + ${entries.length} 份本地备份/救援副本/事务标记（约 ${formatStorageSize(totalChars)}）。\n删除后无法用任何本地备份恢复。建议先导出 JSON 备份。继续吗？`)) return;
+  if (!confirm('再次确认：全部删除（含备份），不可恢复。确定吗？')) return;
+  const res = clearAllAppData();
+  if (res.ok) {
+    toast('全部应用数据已删除');
+    location.reload();
+  } else {
+    toast(`仍有 ${res.remaining.length} 项未能删除，请重试`);
+    renderBackupList(); refreshPreImportRestoreButton(); refreshMigrateRestoreButton();
   }
 };
 
@@ -5437,14 +5714,7 @@ function saveStatsPNG() {
   const { start, end, label } = getStatsPeriodRange();
   const segs = segmentsInRange(start, end);
   const total = sumSegs(segs);
-  const map = {};
-  segs.forEach(seg => {
-    const name = getSubjectDisplayName(seg.session);
-    const key = seg.session.subjectId || name;
-    if (!map[key]) map[key] = { name, minutes: 0, color: getSubjectColor(key) };
-    map[key].minutes += seg.minutes;
-  });
-  const entries = Object.values(map).filter(e => e.minutes > 0).sort((a, b) => b.minutes - a.minutes);
+  const entries = aggregateSubjectMinutes(segs);
 
   const c = document.createElement('canvas');
   const rowHeight = 44, legendTop = 475;
