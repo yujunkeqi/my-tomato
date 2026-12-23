@@ -1387,6 +1387,323 @@ const tests = `
     ok('自动安排 落盘数据原始校验通过',
       validateRawState(JSON.parse(localStorage.getItem(KEY))).ok);
 
+
+    // ===== 计划视图第二批：日/周汇总、分组、未安排、冲突、改期 =====
+    // 周一至周日：跨月（2026-12-28 周一 → 2027-01-03 周日）与跨年
+    ok('计划视图 周一至周日跨月跨年',
+      JSON.stringify(planWeekDates('2026-12-31')) === JSON.stringify(
+        ['2026-12-28','2026-12-29','2026-12-30','2026-12-31','2027-01-01','2027-01-02','2027-01-03']));
+    ok('计划视图 周日起点归到本周一',
+      planWeekDates('2027-01-03')[0] === '2026-12-28'
+      && planWeekDates('2027-01-04')[0] === '2027-01-04');
+
+    resetPlanState();
+    const mkTask = (id, name, subj) => {
+      const t = { id, name, content: '', subject: subj, subjectId: '', priority: '普通',
+        due: '', estimate: 60, done: false, archived: false, completed: null, created: today() };
+      state.tasks.push(t); return t;
+    };
+    const dayD = addDaysToDateStr(today(), -1); // 昨天：灵活计划已到期
+    const tMath = mkTask('task_pv_math', '数学极限', '数学二');
+    const tEng = mkTask('task_pv_eng', '英语单词', '英语二');
+    const tFree = mkTask('task_pv_free', '未安排任务', '数学二');
+    const scDone = createSchedule({ taskId: tMath.id, date: dayD, mode: 'flexible', plannedMinutes: 120 }).schedule;
+    transitionSchedule(scDone.id, 'done');
+    const scSkip = createSchedule({ taskId: tEng.id, date: dayD, mode: 'flexible', plannedMinutes: 30 }).schedule;
+    transitionSchedule(scSkip.id, 'skip');
+    createSchedule({ taskId: tMath.id, date: dayD, mode: 'flexible', plannedMinutes: 60 }); // 已到期未完成
+    const scCancel = createSchedule({ taskId: tEng.id, date: addDaysToDateStr(today(), 2), mode: 'flexible', plannedMinutes: 45 }).schedule;
+    transitionSchedule(scCancel.id, 'cancel', { confirm: true });
+    // 实际时长：昨天 90 分钟 session（daySeconds 口径）
+    state.sessions = [{ id: 'ses_pv', date: dayD, minutes: 90, mode: 'pomodoro', taskId: tMath.id,
+      subject: '数学二', subjectId: '', taskName: '数学极限', isManual: false,
+      createdAt: new Date().toISOString(), scheduleId: '',
+      startedAt: dayD + 'T09:00:00', endedAt: dayD + 'T10:30:00',
+      daySeconds: { [dayD]: 5400 } }];
+    invalidateSessionIndex();
+    const daySum = planDaySummary(dayD);
+    ok('计划视图 日汇总计划数/完成数/预计/实际',
+      daySum.total === 3 && daySum.done === 1 && daySum.plannedMinutes === 210
+      && daySum.actualMinutes === 90, JSON.stringify(daySum));
+    ok('计划视图 完成率口径 done/(done+skipped+到期未完成)',
+      daySum.completion.denom === 3 && Math.abs(daySum.completion.rate - 1 / 3) < 1e-9);
+    const futureSum = planDaySummary(addDaysToDateStr(today(), 5));
+    ok('计划视图 无计划日完成率为 null', futureSum.total === 0 && futureSum.completion.rate === null);
+    const cancelDay = planDaySummary(addDaysToDateStr(today(), 2));
+    ok('计划视图 已取消不计计划数与完成率分母',
+      cancelDay.total === 0 && cancelDay.canceled === 1 && cancelDay.completion.denom === 0);
+    const weekSum = planWeekSummary(dayD);
+    ok('计划视图 周汇总计划/实际/完成率',
+      weekSum.dates.length === 7 && weekSum.plannedMinutes === 210
+      && weekSum.actualMinutes === 90 && weekSum.done === 1
+      && Math.abs(weekSum.completion.rate - 1 / 3) < 1e-9, JSON.stringify(weekSum));
+    // 科目分组计数
+    const groups = groupSchedulesBySubject(schedulesOnDate(dayD));
+    const gMath = groups.find(g => g.name === '数学二');
+    const gEng = groups.find(g => g.name === '英语二');
+    ok('计划视图 科目分组待完成/已完成计数',
+      gMath.planned === 1 && gMath.done === 1 && gEng.planned === 0 && gEng.done === 0
+      && gEng.items.length === 1);
+
+    // 未安排：无未来计划才算未安排；手动安排后移出；不自动分配
+    ok('计划视图 未安排含无计划任务', unplannedTasks().some(t => t.id === tFree.id));
+    const arrangeDate = addDaysToDateStr(today(), 3);
+    const arranged = manualArrangeTask(tFree.id, { date: arrangeDate, mode: 'flexible', plannedMinutes: 75 });
+    ok('计划视图 未安排手动安排生成灵活计划',
+      arranged.ok && arranged.schedule.date === arrangeDate
+      && arranged.schedule.plannedMinutes === 75 && arranged.schedule.mode === 'flexible');
+    ok('计划视图 安排后不再未安排', !unplannedTasks().some(t => t.id === tFree.id));
+
+    // 固定模式：自动算时长 + 冲突提醒 + 确认强行保存
+    const fixedDate = addDaysToDateStr(today(), 4);
+    const fixed1 = manualArrangeTask(tMath.id,
+      { date: fixedDate, mode: 'fixed', startTime: '09:00', endTime: '11:00' });
+    ok('计划视图 固定模式自动计算时长',
+      fixed1.ok && fixed1.schedule.plannedMinutes === 120);
+    const conflict = manualArrangeTask(tEng.id,
+      { date: fixedDate, mode: 'fixed', startTime: '10:00', endTime: '12:00' });
+    ok('计划视图 固定冲突提醒不静默保存',
+      !conflict.ok && conflict.needsConfirm === true && conflict.conflicts.length === 1
+      && conflict.conflicts[0].overlapMinutes === 60
+      && !state.schedules.some(sc => sc.taskId === tEng.id && sc.date === fixedDate));
+    const forced = manualArrangeTask(tEng.id,
+      { date: fixedDate, mode: 'fixed', startTime: '10:00', endTime: '12:00' },
+      { allowConflict: true });
+    ok('计划视图 确认冲突后强行保存', forced.ok && forced.schedule.mode === 'fixed');
+
+    // 改期未到期：原地 update，写 revisions，任务状态不变
+    const beforeTaskState = JSON.stringify(state.tasks.map(t => [t.id, t.done, t.archived]));
+    const moved = rescheduleSchedule(arranged.schedule.id,
+      { date: addDaysToDateStr(today(), 6), mode: 'flexible', plannedMinutes: 90 });
+    ok('计划视图 未到期改期原地更新',
+      moved.ok && moved.via === 'update' && moved.schedule.id === arranged.schedule.id
+      && moved.schedule.date === addDaysToDateStr(today(), 6)
+      && moved.schedule.plannedMinutes === 90 && moved.schedule.revisions.length === 1);
+    ok('计划视图 日期切换/改期不改变任务状态',
+      JSON.stringify(state.tasks.map(t => [t.id, t.done, t.archived])) === beforeTaskState);
+    // 改期逾期：旧计划 skip 保留 + 新建；目标日已有同任务计划时拒绝且旧计划保留
+    const overdueSc = state.schedules.find(sc => sc.date === dayD && sc.status === 'planned');
+    const dupResched = rescheduleSchedule(overdueSc.id,
+      { date: fixedDate, mode: 'flexible', plannedMinutes: 60 });
+    ok('计划视图 逾期改期目标日已有同任务计划被拒绝',
+      !dupResched.ok && findSchedule(overdueSc.id).status === 'planned');
+    const resched = rescheduleSchedule(overdueSc.id,
+      { date: today(), mode: 'flexible', plannedMinutes: 60 });
+    ok('计划视图 逾期改期 skip 旧计划加新建',
+      resched.ok && resched.via === 'skipAndCreate'
+      && findSchedule(overdueSc.id).status === 'skipped'
+      && resched.schedule.date === today() && resched.schedule.status === 'planned');
+
+    // 状态流转不回归：取消未到期、删除未到期、恢复已取消
+    const scTmp = manualArrangeTask(tEng.id,
+      { date: addDaysToDateStr(today(), 7), mode: 'flexible', plannedMinutes: 20 }).schedule;
+    ok('计划视图 取消未到期计划', transitionSchedule(scTmp.id, 'cancel', { confirm: true }).ok);
+    ok('计划视图 恢复已取消计划', transitionSchedule(scTmp.id, 'restore').ok
+      && findSchedule(scTmp.id).status === 'planned');
+    ok('计划视图 删除未到期计划', deleteSchedule(scTmp.id).ok && !findSchedule(scTmp.id));
+
+    // 渲染：日视图分组/已结束折叠/回到今天；周视图 7 天；未安排列表
+    planSelectedDate = dayD; planFollowToday = false; taskPageView = 'day';
+    renderPlanViews();
+    const dayHtml = document.getElementById('planDayContent').innerHTML;
+    ok('计划视图 日视图渲染分组与汇总',
+      dayHtml.includes('数学二') && dayHtml.includes('待完成') && dayHtml.includes('实际学习')
+      && dayHtml.includes('已结束'));
+    ok('计划视图 非今天显示回到今天',
+      document.getElementById('planBackToday').hidden === false);
+    planSelectedDate = today(); planFollowToday = true;
+    renderPlanDay();
+    ok('计划视图 今天不显示回到今天',
+      document.getElementById('planBackToday').hidden === true);
+    taskPageView = 'week'; planWeekAnchor = dayD; planFollowWeek = false;
+    renderPlanViews();
+    const weekHtml = document.getElementById('planWeekContent').innerHTML;
+    ok('计划视图 周视图渲染 7 天与本周汇总',
+      (weekHtml.match(/data-plan-week-day=/g) || []).length === 7
+      && weekHtml.includes('本周计划时长') && weekHtml.includes('完成率'));
+    const unplannedHtml = document.getElementById('planUnplannedList').innerHTML;
+    ok('计划视图 未安排区域渲染安排入口',
+      unplannedHtml.includes('data-plan-arrange') || unplannedHtml.includes('没有未安排任务'));
+    taskPageView = 'list'; planFollowWeek = true;
+    // id 无重复（静态检查在文件级测试另行覆盖时以此兜底）
+    ok('计划视图 保存兼容校验通过', (() => {
+      refreshDiskBaseline();
+      return saveQuiet() === true
+        && validateRawState(JSON.parse(localStorage.getItem(KEY))).ok;
+    })());
+
+
+    // ===== 计划批量操作：取消跳过 / 取消自动计划 / 整体推迟一天 =====
+    resetPlanState();
+    generateAutoPlan(14, today());
+    const autoToday = todaySchedules()[0];
+    transitionSchedule(autoToday.id, 'skip');
+    renderTodayPlan();
+    const homeHtml1 = document.getElementById('todayPlanList').innerHTML;
+    ok('批量 首页已跳过显示取消跳过入口', homeHtml1.includes('取消跳过')
+      && homeHtml1.includes('data-plan-restore'));
+    ok('批量 首页待完成显示取消入口与整体推迟/取消自动计划工具栏',
+      homeHtml1.includes('data-plan-cancel') && homeHtml1.includes('整体推迟一天')
+      && homeHtml1.includes('取消未来自动计划'));
+    ok('批量 取消跳过恢复为待完成',
+      transitionSchedule(autoToday.id, 'undoSkip').ok
+      && findSchedule(autoToday.id).status === 'planned');
+    // 日视图行：跳过→取消跳过、取消→恢复、完成→撤销完成
+    const rowTask = state.tasks[0];
+    const rowSkip = createSchedule({ taskId: rowTask.id, date: addDaysToDateStr(today(), 20),
+      mode: 'flexible', plannedMinutes: 30 }).schedule;
+    transitionSchedule(rowSkip.id, 'skip');
+    ok('批量 日视图已跳过行显示取消跳过',
+      planRowHTML(findSchedule(rowSkip.id), rowSkip.date).includes('取消跳过'));
+    const rowCancel = createSchedule({ taskId: rowTask.id, date: addDaysToDateStr(today(), 21),
+      mode: 'flexible', plannedMinutes: 30 }).schedule;
+    transitionSchedule(rowCancel.id, 'cancel', { confirm: true });
+    ok('批量 日视图已取消行显示恢复',
+      planRowHTML(findSchedule(rowCancel.id), rowCancel.date).includes('>恢复<'));
+    const rowDone = createSchedule({ taskId: rowTask.id, date: addDaysToDateStr(today(), 22),
+      mode: 'flexible', plannedMinutes: 30 }).schedule;
+    transitionSchedule(rowDone.id, 'done');
+    ok('批量 日视图已完成行显示撤销完成',
+      planRowHTML(findSchedule(rowDone.id), rowDone.date).includes('撤销完成'));
+    ok('批量 自动计划识别只认自动安排标记',
+      isAutoSchedule({ note: '自动安排' }) && !isAutoSchedule({ note: '手动安排' })
+      && !isAutoSchedule({ note: '逾期顺延（原计划 2026-12-23）' }) && !isAutoSchedule({ note: '' }));
+
+    // 批量取消：只取消未完成自动计划，不误删手动/已完成/已跳过，不删任务
+    resetPlanState();
+    generateAutoPlan(14, today());
+    const manualKeep = manualArrangeTask(state.tasks[0].id,
+      { date: today(), mode: 'flexible', plannedMinutes: 45 }).schedule;
+    const doneAuto = state.schedules.find(sc => sc.date === today() && isAutoSchedule(sc));
+    transitionSchedule(doneAuto.id, 'done');
+    const skipAuto = state.schedules.find(sc => sc.date === addDaysToDateStr(today(), 1) && isAutoSchedule(sc));
+    transitionSchedule(skipAuto.id, 'skip');
+    const taskCountBefore = state.tasks.length;
+    const cancelRes = cancelAutoSchedules(today());
+    ok('批量 取消自动计划数量（42-完成1-跳过1）',
+      cancelRes.ok && cancelRes.canceled === 40 && cancelRes.failed === 0, JSON.stringify(cancelRes));
+    ok('批量 取消自动计划不误删手动计划',
+      findSchedule(manualKeep.id).status === 'planned');
+    ok('批量 取消自动计划不动已完成/已跳过且不删任务',
+      findSchedule(doneAuto.id).status === 'done'
+      && findSchedule(skipAuto.id).status === 'skipped'
+      && state.tasks.length === taskCountBefore
+      && state.schedules.filter(sc => sc.status === 'canceled').length === 40);
+
+    // 整体推迟 14 天：间隔/时长保留，今天清空，尾部多出一天，写 revisions
+    resetPlanState();
+    state.settings.plan.sprintEndDate = addDaysToDateStr(today(), 6);
+    generateAutoPlan(14, today());
+    const sprintLastAuto = state.schedules.find(sc => sc.date === addDaysToDateStr(today(), 6)
+      && sc.subject === '自动控制原理');
+    const minutesBefore = state.schedules.reduce((a, sc) => a + sc.plannedMinutes, 0);
+    const shiftRes = shiftSchedulesFrom(today());
+    ok('批量 整体推迟 42 条全部移动', shiftRes.ok && shiftRes.moved === 42
+      && shiftRes.skipped === 0, JSON.stringify(shiftRes));
+    ok('批量 推迟后今天无待完成计划且范围为明天起 14 天',
+      !state.schedules.some(sc => sc.date === today() && sc.status === 'planned')
+      && state.schedules.every(sc => sc.date >= addDaysToDateStr(today(), 1)
+        && sc.date <= addDaysToDateStr(today(), 14)));
+    ok('批量 推迟保留总时长与每日间隔',
+      state.schedules.reduce((a, sc) => a + sc.plannedMinutes, 0) === minutesBefore
+      && [1, 7, 14].every(off => state.schedules.filter(
+        sc => sc.date === addDaysToDateStr(today(), off)).length === 3));
+    ok('批量 推迟跨冲刺界保留原配比不重新生成',
+      findSchedule(sprintLastAuto.id).date === addDaysToDateStr(today(), 7)
+      && findSchedule(sprintLastAuto.id).plannedMinutes === 210);
+    ok('批量 推迟写 revisions 审计',
+      state.schedules.every(sc => sc.revisions.length === 1
+        && sc.revisions[0].reason === 'shiftAllOneDay'));
+
+    // 某天休息：从未来某日起推迟，之前不动
+    resetPlanState();
+    generateAutoPlan(14, today());
+    const restDay = addDaysToDateStr(today(), 3);
+    const restRes = shiftSchedulesFrom(restDay);
+    ok('批量 休息日整体推迟只动该日起计划',
+      restRes.ok && restRes.moved === 33
+      && state.schedules.filter(sc => sc.date < restDay).length === 9
+      && !state.schedules.some(sc => sc.date === restDay && sc.status === 'planned')
+      && state.schedules.some(sc => sc.date === addDaysToDateStr(today(), 14)));
+    planSelectedDate = restDay; planFollowToday = false; taskPageView = 'day';
+    renderPlanDay();
+    ok('批量 日视图未来日期显示这一天休息整体推迟',
+      document.getElementById('planDayContent').innerHTML.includes('这一天休息，整体推迟一天'));
+    planSelectedDate = today(); planFollowToday = true; taskPageView = 'list';
+
+    // 已完成/跳过/取消/逾期不动
+    resetPlanState();
+    const bt = { id: 'task_batch', name: '批量任务', content: '', subject: '数学二', subjectId: '',
+      priority: '普通', due: '', estimate: 60, done: false, archived: false,
+      completed: null, created: today() };
+    state.tasks.push(bt);
+    const mk = (date, min) => createSchedule({ taskId: bt.id, date, mode: 'flexible',
+      plannedMinutes: min }).schedule;
+    const overdueKeep = mk(addDaysToDateStr(today(), -1), 60);
+    const doneKeep = mk(today(), 60); transitionSchedule(doneKeep.id, 'done');
+    const skipKeep = mk(today(), 30); transitionSchedule(skipKeep.id, 'skip');
+    const cancelKeep = mk(addDaysToDateStr(today(), 1), 30);
+    transitionSchedule(cancelKeep.id, 'cancel', { confirm: true });
+    const moveA = mk(today(), 90);
+    const moveB = mk(addDaysToDateStr(today(), 1), 90);
+    const shift2 = shiftSchedulesFrom(today());
+    ok('批量 推迟只动未完成计划（2 条）', shift2.ok && shift2.moved === 2);
+    ok('批量 已完成/跳过/取消/逾期计划不动',
+      findSchedule(doneKeep.id).date === today() && findSchedule(doneKeep.id).status === 'done'
+      && findSchedule(skipKeep.id).date === today() && findSchedule(skipKeep.id).status === 'skipped'
+      && findSchedule(cancelKeep.id).date === addDaysToDateStr(today(), 1)
+      && findSchedule(cancelKeep.id).status === 'canceled'
+      && findSchedule(overdueKeep.id).date === addDaysToDateStr(today(), -1)
+      && findSchedule(overdueKeep.id).status === 'planned');
+    ok('批量 推迟后日期各加一天',
+      findSchedule(moveA.id).date === addDaysToDateStr(today(), 1)
+      && findSchedule(moveB.id).date === addDaysToDateStr(today(), 2));
+
+    // 同日重复：目标日已有同任务已完成计划，保留两条时长不丢并报告
+    resetPlanState();
+    state.tasks.push({ ...bt });
+    const dupMove = mk(today(), 90);
+    const dupDone = mk(addDaysToDateStr(today(), 1), 60);
+    transitionSchedule(dupDone.id, 'done');
+    const dupRes = shiftSchedulesFrom(today());
+    ok('批量 同日重复保留两条并报告',
+      dupRes.ok && dupRes.moved === 1 && dupRes.duplicates === 1
+      && schedulesOnDate(addDaysToDateStr(today(), 1)).length === 2
+      && schedulesOnDate(addDaysToDateStr(today(), 1))
+        .reduce((a, sc) => a + sc.plannedMinutes, 0) === 150);
+
+    // 固定冲突：未确认不移动，确认后移动且起止时间保留
+    resetPlanState();
+    state.tasks.push({ ...bt });
+    const fixedMove = createSchedule({ taskId: bt.id, date: addDaysToDateStr(today(), 1),
+      mode: 'fixed', startTime: '09:00', endTime: '11:00' }).schedule;
+    const fixedBlock = createSchedule({ taskId: bt.id, date: addDaysToDateStr(today(), 2),
+      mode: 'fixed', startTime: '10:00', endTime: '12:00' }).schedule;
+    transitionSchedule(fixedBlock.id, 'done');
+    const conflictPv = shiftPreview(addDaysToDateStr(today(), 1));
+    ok('批量 推迟预览检出固定冲突',
+      conflictPv.count === 1 && conflictPv.conflicts.length === 1
+      && conflictPv.conflicts[0].overlapMinutes === 60);
+    const conflictRes = shiftSchedulesFrom(addDaysToDateStr(today(), 1));
+    ok('批量 固定冲突未确认不移动',
+      !conflictRes.ok && conflictRes.needsConfirm === true
+      && findSchedule(fixedMove.id).date === addDaysToDateStr(today(), 1));
+    const forcedShift = shiftSchedulesFrom(addDaysToDateStr(today(), 1), { allowConflict: true });
+    ok('批量 确认冲突后推迟且固定起止保留',
+      forcedShift.ok && forcedShift.moved === 1
+      && findSchedule(fixedMove.id).date === addDaysToDateStr(today(), 2)
+      && findSchedule(fixedMove.id).startTime === '09:00'
+      && findSchedule(fixedMove.id).endTime === '11:00'
+      && findSchedule(fixedMove.id).plannedMinutes === 120);
+    ok('批量 无可推迟计划时明确报错',
+      !shiftSchedulesFrom(addDaysToDateStr(today(), 30)).ok);
+    ok('批量操作后保存兼容校验通过', (() => {
+      refreshDiskBaseline();
+      return saveQuiet() === true
+        && validateRawState(JSON.parse(localStorage.getItem(KEY))).ok;
+    })());
+
+
     Object.assign(state, savedParts);
     invalidateSessionIndex();
     refreshDiskBaseline();
@@ -1472,7 +1789,7 @@ async function runSwTests() {
   ok('P2-2 横幅有深色底与加深遮罩', html.includes('background-color:#33413a') && html.includes('rgba(25,28,25,.74)'));
   ok('P2-2 PNG 页脚随画布高度', html.includes('70, c.height - 50'));
   ok('P2-4 弹窗语义 role/aria-modal/labelledby',
-    (html.match(/role="dialog" aria-modal="true" aria-labelledby=/g) || []).length === 2);
+    (html.match(/role="dialog" aria-modal="true" aria-labelledby=/g) || []).length === 3);
   ok('P2-4 toast aria-live 初始 polite',
     html.includes('id="toast" role="status" aria-live="polite" aria-atomic="true"'));
   ok('P2-4 导航/切换按钮初始 aria 状态',
@@ -1492,6 +1809,15 @@ async function runSwTests() {
   ok('P2-4 prefers-reduced-motion', html.includes('@media (prefers-reduced-motion: reduce)'));
   ok('P2-4 小屏日历与输入 16px 防缩放',
     html.includes('@media(max-width:380px)') && html.includes('.custom-range-row input{font-size:16px'));
+  ok('计划视图 页面 id 无重复', (() => {
+    const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]);
+    return new Set(ids).size === ids.length;
+  })());
+  ok('计划视图 日/周/未安排入口与 aria-pressed',
+    html.includes('data-plan-view="day" aria-pressed="false"')
+    && html.includes('data-plan-view="week" aria-pressed="false"')
+    && html.includes('id="planUnplannedCard"')
+    && html.includes('id="scheduleModal" role="dialog"'));
   ok('P2-4 toast 移动端避开底部导航',
     html.includes('.toast{bottom:calc(88px + env(safe-area-inset-bottom))}'));
 
