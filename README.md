@@ -95,4 +95,3 @@ localhost 被视为安全源，Service Worker 可以正常注册（`file://` 打
 node tests/run-tests.js
 ```
 
-推送到 GitHub 后，`.github/workflows/test.yml` 会在每次 push / PR 时自动运行同一套测试。
