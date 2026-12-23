@@ -110,6 +110,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{
 .task:last-child{border-bottom:0}
 .check{width:20px;height:20px;border:1.5px solid #c7c7cc;border-radius:50%;background:white;flex:none;display:grid;place-items:center;font-size:11px}
 .check.done{background:var(--green);border-color:var(--green);color:white}
+.check:disabled{opacity:.45;cursor:not-allowed}
 .task-main{flex:1;min-width:0}
 .task-title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .task-meta{font-size:11px;color:var(--muted);margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
@@ -284,7 +285,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{
 }
 .range-seg{
   display:grid;
-  grid-template-columns:repeat(4,1fr);
+  grid-template-columns:repeat(5,minmax(0,1fr));
   background:rgba(255,255,255,.1);
   border:1px solid rgba(255,255,255,.16);
   border-radius:12px;
@@ -296,7 +297,9 @@ button:focus-visible,input:focus-visible,select:focus-visible{
 .range-seg button{
   background:transparent;
   color:rgba(255,255,255,.75);
-  padding:6px 8px;
+  padding:6px 2px;
+  min-width:0;
+  white-space:nowrap;
   border-radius:9px;
   font-size:12px;
   font-weight:500;
@@ -405,17 +408,20 @@ button:focus-visible,input:focus-visible,select:focus-visible{
   padding:10px 12px;
   border:1px solid var(--line);
   border-radius:12px;
-  background:#fafafc;
+  background:var(--bg);
+  color:var(--text);
   flex-wrap:wrap;
 }
-.subject-mgr-item.disabled{opacity:.65;background:#f2f2f4}
-.subject-mgr-item.archived{opacity:.55;background:#ededf0;border-style:dashed}
+.subject-mgr-item.disabled{opacity:.65;background:color-mix(in srgb,var(--bg) 72%,var(--line))}
+.subject-mgr-item.archived{opacity:.55;background:color-mix(in srgb,var(--bg) 60%,var(--line));border-style:dashed}
 .subj-mgr-left{display:flex;align-items:center;gap:10px;min-width:0;flex:1}
 .subj-color-input{width:30px;height:30px;padding:0;border:0;background:transparent;cursor:pointer;border-radius:8px;flex:none}
 .subj-mgr-name{font-weight:600;font-size:14px}
 .subj-status{font-size:10px;padding:2px 6px;border-radius:6px;background:#e8f8ee;color:#1b8a42;font-weight:600}
 .subj-status.off{background:#ececef;color:#777}
 .subj-status.arch{background:#e2e2e8;color:#555}
+:root[data-theme="night"] .subj-status{background:#2e4a3a;color:#a8d8b9}
+:root[data-theme="night"] .subj-status.off,:root[data-theme="night"] .subj-status.arch{background:#35483e;color:#c9d6ce}
 .subj-mgr-actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 
 /* 专注记录明细列表 */
@@ -539,7 +545,7 @@ body{background:var(--bg)}
 /* 首页每日励志横幅：横幅式，手机端自动裁切，不遮挡核心内容 */
 .motivation-banner{
   position:relative;overflow:hidden;border-radius:var(--radius);
-  background-size:cover;background-position:center 38%;min-height:118px;
+  background-color:#33413a;background-size:cover;background-position:center 38%;min-height:118px;
   display:flex;align-items:flex-end;margin-bottom:16px;box-shadow:var(--shadow);
   width:100%;max-width:100%;box-sizing:border-box;
 }
@@ -587,10 +593,10 @@ body{background:var(--bg)}
 }
 /* 励志横幅：全主题统一保证白字可读；夜间略加深 */
 .motivation-banner:before{
-  background:linear-gradient(180deg,rgba(30,34,30,.10) 0%,rgba(25,28,25,.52) 100%);
+  background:linear-gradient(180deg,rgba(30,34,30,.28) 0%,rgba(25,28,25,.74) 100%);
 }
 :root[data-theme="night"] .motivation-banner:before{
-  background:linear-gradient(180deg,rgba(10,14,12,.22) 0%,rgba(8,12,10,.62) 100%);
+  background:linear-gradient(180deg,rgba(10,14,12,.38) 0%,rgba(8,12,10,.80) 100%);
 }
 /* 卡片与侧栏在图片背景上保持足够不透明，避免文字与图混叠 */
 :root[data-bg="morning_study"] .card,
@@ -896,7 +902,7 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
       </div>
       <div class="form-row">
         <div class="field"><label for="taskDue">截止日期</label><input type="date" id="taskDue"></div>
-        <div class="field"><label for="taskEstimate">预计时长（分钟，不计入实际专注统计）</label><input type="number" id="taskEstimate" min="0" value="30"></div>
+        <div class="field"><label for="taskEstimate">预计时长（分钟，不计入实际专注统计）</label><input type="number" id="taskEstimate" min="0" max="100000" value="30"></div>
       </div>
       <div class="toolbar"><button class="primary" type="submit">保存任务</button><button class="pill" type="button" id="cancelEdit">清空</button></div>
     </form>
@@ -3791,6 +3797,11 @@ let statsState = {
   chartMonth: new Date()
 };
 let calMonth = new Date();
+/* 月份切换先归到 1 日再增减月，避免 1 月 31 日点下月跳过 2 月（P2-2） */
+function shiftMonthFirst(d, delta) {
+  const base = (d instanceof Date && !isNaN(d)) ? d : new Date();
+  return new Date(base.getFullYear(), base.getMonth() + delta, 1);
+}
 let quickSubjTarget = null;
 
 /* ========== 页面导航与主题 ========== */
@@ -3951,13 +3962,35 @@ function renderHome() {
     ['✦', '连续学习', streak + ' 天']
   ];
   document.getElementById('homeMetrics').innerHTML = metrics.map(x => `<div class="card"><div class="metric-icon">${x[0]}</div><div class="metric">${x[2]}</div><div class="metric-sub">${x[1]}</div></div>`).join('');
-  const ts = state.tasks.filter(t => !t.done && !t.archived).sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999')).slice(0, 5);
-  document.getElementById('homeTasks').innerHTML = ts.length ? ts.map(taskHTML).join('') : '<div class="empty">今天暂时没有待办任务</div>';
+  // 「今日待办」只显示已逾期与今日到期的未完成任务，不混入未来任务（P2-2）
+  const ts = state.tasks.filter(t => !t.done && !t.archived && t.due && t.due <= today())
+    .sort((a, b) => compareTasks(a, b)).slice(0, 5);
+  document.getElementById('homeTasks').innerHTML = ts.length ? ts.map(taskHTML).join('') : '<div class="empty">今日暂无到期任务</div>';
   bindChecks();
   drawBars('homeChart', lastDays(7), false);
 }
 
 /* ========== 任务清单 ========== */
+/* 预计时长钳制：0 合法保留，负数归 0，超上限截断（P2-2） */
+function clampEstimate(raw) {
+  const v = Number(raw);
+  if (!Number.isFinite(v)) return 0;
+  return Math.min(100000, Math.max(0, Math.round(v)));
+}
+/* 任务排序：已完成沉底；未完成按 逾期 → 今日到期 → 未来/无截止 分组，
+   组内优先级（紧急>重要>普通）优先，再按截止日、创建时间（P2-2） */
+function taskPriorityRank(t) {
+  return t && t.priority === '紧急' ? 0 : (t && t.priority === '重要' ? 1 : 2);
+}
+function compareTasks(a, b, todayStr) {
+  const td = todayStr || today();
+  if (!!a.done !== !!b.done) return a.done ? 1 : -1;
+  const bucket = t => (!t.due ? 2 : (t.due < td ? 0 : (t.due === td ? 1 : 2)));
+  return (bucket(a) - bucket(b))
+    || (taskPriorityRank(a) - taskPriorityRank(b))
+    || (a.due || '9999-99-99').localeCompare(b.due || '9999-99-99')
+    || String(a.created || '').localeCompare(String(b.created || ''));
+}
 /* 关联任务资格：只有「未完成且未归档」的任务可以关联新的专注 */
 function isTaskLinkable(t) { return !!t && !t.done && !t.archived; }
 function getLinkableTasks() { return state.tasks.filter(isTaskLinkable); }
@@ -4021,7 +4054,7 @@ function taskHTML(t) {
     ? `<button type="button" class="task-title-btn" data-expand-task="${escapeHtml(t.id)}" aria-expanded="${expanded}"><span class="task-title">${escapeHtml(t.name)}</span><span class="task-caret" aria-hidden="true">›</span></button>`
     : `<div class="task-title">${escapeHtml(t.name)}</div>`;
   return `<div class="${cls.join(' ')}">
-    <button class="check ${t.done ? 'done' : ''}" data-check="${escapeHtml(t.id)}" aria-label="${t.done ? '取消完成' : '标记完成'}">${t.done ? '✓' : ''}</button>
+    <button class="check ${t.done ? 'done' : ''}" data-check="${escapeHtml(t.id)}"${t.archived ? ' disabled title="已归档任务已冻结，不能勾选完成"' : ''} aria-label="${t.archived ? '已归档，不能勾选' : (t.done ? '取消完成' : '标记完成')}">${t.done ? '✓' : ''}</button>
     <div class="task-main">
       ${titleHTML}
       <div class="task-meta">
@@ -4050,14 +4083,22 @@ document.addEventListener('click', e => {
   const tid = btn.dataset.expandTask;
   if (willShow) expandedTaskIds.add(tid); else expandedTaskIds.delete(tid);
 });
+/* 勾选完成的数据层入口：归档冻结期间一律拒绝，不改 done、不动计划（P2-2） */
+function toggleTaskDone(taskId) {
+  const t = state.tasks.find(x => x.id === taskId);
+  if (!t) return { ok: false, error: '任务不存在' };
+  if (t.archived) return { ok: false, error: '已归档任务已冻结，不能勾选完成，请先取消归档' };
+  t.done = !t.done;
+  t.completed = t.done ? today() : null;
+  // V1.3：任务完成 → 关闭其未执行计划（已到期转 skipped，未到期转 canceled），历史统计不变
+  const closed = t.done ? autoCloseByTaskDone(t.id) : { skipped: 0, canceled: 0 };
+  return { ok: true, task: t, closed };
+}
 function bindChecks() {
   document.querySelectorAll('[data-check]').forEach(b => b.onclick = () => {
-    const t = state.tasks.find(x => x.id === b.dataset.check);
-    if (!t) return;
-    t.done = !t.done;
-    t.completed = t.done ? today() : null;
-    // V1.3：任务完成 → 关闭其未执行计划（已到期转 skipped，未到期转 canceled），历史统计不变
-    const closed = t.done ? autoCloseByTaskDone(t.id) : { skipped: 0, canceled: 0 };
+    const r = toggleTaskDone(b.dataset.check);
+    if (!r.ok) { toast(r.error); return; }
+    const t = r.task, closed = r.closed;
     // 正在专注时把当前关联任务标记完成：计时器不中断，本轮记录仍使用该任务名称
     if (!save()) return;
     if (t.done && (closed.skipped || closed.canceled)) {
@@ -4087,10 +4128,7 @@ function renderTasks() {
     if (filter === 'overdue' && (t.done || !t.due || t.due >= today())) return false;
     if (curSub !== 'all' && !(t.subject === curSub || (curSubjId && t.subjectId === curSubjId))) return false;
     return true;
-  }).sort((a, b) => {
-    if (a.done !== b.done) return a.done ? 1 : -1;
-    return (a.due || '9999-99-99').localeCompare(b.due || '9999-99-99') || String(a.created || '').localeCompare(String(b.created || ''));
-  });
+  }).sort((a, b) => compareTasks(a, b));
   document.getElementById('taskList').innerHTML = arr.length ? arr.map(t => {
     const linkable = isTaskLinkable(t);
     const why = t.archived ? '已归档任务不能关联专注' : '已完成任务不能关联专注';
@@ -4160,7 +4198,7 @@ function editTask(id) {
   populateSubjectSelect(document.getElementById('taskSubject'), t.subjectId || t.subject || '', true, '不指定科目');
   document.getElementById('taskPriority').value = t.priority || '普通';
   document.getElementById('taskDue').value = t.due || '';
-  document.getElementById('taskEstimate').value = t.estimate || 30;
+  document.getElementById('taskEstimate').value = Number.isFinite(Number(t.estimate)) ? t.estimate : 30; // 预计 0 分钟是合法值，不能回退成 30（P2-2）
   document.getElementById('taskName').focus();
   window.scrollTo({ top: document.getElementById('taskForm').getBoundingClientRect().top + window.scrollY - 80, behavior: 'smooth' });
 }
@@ -4177,7 +4215,7 @@ document.getElementById('taskForm').onsubmit = e => {
     subjectId: subjObj ? subjObj.id : '',
     priority: document.getElementById('taskPriority').value,
     due: document.getElementById('taskDue').value,
-    estimate: +document.getElementById('taskEstimate').value || 0
+    estimate: clampEstimate(document.getElementById('taskEstimate').value)
   };
   if (!t.name) return;
   if (id) {
@@ -4985,13 +5023,20 @@ document.getElementById('statsNextDay').onclick = () => { statsState.selectedDat
 document.getElementById('statsTodayBtn').onclick = () => { statsState.selectedDate = today(); renderStats(); };
 document.querySelectorAll('#statsViewSeg button').forEach(b => b.onclick = () => { statsState.view = b.dataset.view; renderStats(); });
 document.querySelectorAll('#statsRangeSeg button').forEach(b => b.onclick = () => { statsState.range = b.dataset.range; renderStats(); });
+/* 自定义范围归一化：起止反序时交换，并让调用方同步输入框与提示（P2-2） */
+function normalizeCustomRange(start, end) {
+  const a = start || today(), b = end || today();
+  return a <= b ? { start: a, end: b, swapped: false } : { start: b, end: a, swapped: true };
+}
 document.getElementById('applyCustomRange').onclick = () => {
-  statsState.customStart = document.getElementById('customStart').value || today();
-  statsState.customEnd = document.getElementById('customEnd').value || today();
-  renderStats();
+  const r = normalizeCustomRange(document.getElementById('customStart').value, document.getElementById('customEnd').value);
+  statsState.customStart = r.start;
+  statsState.customEnd = r.end;
+  renderStats(); // renderStats 会把交换后的起止写回输入框，不再反序显示
+  if (r.swapped) toast('开始日期晚于结束日期，已自动交换');
 };
-document.getElementById('statsMonthPrev').onclick = () => { statsState.chartMonth.setMonth(statsState.chartMonth.getMonth() - 1); renderStats(); };
-document.getElementById('statsMonthNext').onclick = () => { statsState.chartMonth.setMonth(statsState.chartMonth.getMonth() + 1); renderStats(); };
+document.getElementById('statsMonthPrev').onclick = () => { statsState.chartMonth = shiftMonthFirst(statsState.chartMonth, -1); renderStats(); };
+document.getElementById('statsMonthNext').onclick = () => { statsState.chartMonth = shiftMonthFirst(statsState.chartMonth, 1); renderStats(); };
 document.getElementById('weeklyReportBtn').onclick = () => { renderStats(); toast('本周报告已更新'); };
 
 /* ========== 记录补录与编辑 Modal（支持跨午夜） ========== */
@@ -5015,6 +5060,26 @@ document.getElementById('closeRecordModal').onclick = () => document.getElementB
 ['recordModal','quickSubjModal'].forEach(id => { const el=document.getElementById(id); el.addEventListener('click', e => { if (e.target === el) el.classList.remove('open'); }); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') document.querySelectorAll('.modal-backdrop.open').forEach(m => m.classList.remove('open')); });
 
+/* 补录时长校验：可小于起止跨度（中途休息），但不能超过跨度，
+   否则统计时长与时间轴自相矛盾；上限与界面/导入口径一致为 1440（P2-2） */
+function recordMinutesError(mins, spanMins) {
+  if (!Number.isFinite(mins) || mins < 1) return '实际专注时长至少 1 分钟';
+  if (mins > 1440) return '实际专注时长不能超过 1440 分钟';
+  if (Number.isFinite(spanMins) && mins > spanMins) {
+    return `实际专注时长（${mins} 分钟）不能超过开始到结束的跨度（${spanMins} 分钟），请调整时间或时长`;
+  }
+  return '';
+}
+/* 已关联计划的记录改到计划日期之外：自动解绑并重算旧计划进度，
+   避免记录搬到下周后原计划仍全额计进度（P2-2）。返回是否已解绑。 */
+function detachScheduleIfDateMoved(rec, newDate, oldDate) {
+  if (!rec || !rec.scheduleId) return false;
+  if (oldDate && newDate === oldDate) return false; // 日期没改（跨午夜记录开始/结束日不同）不误解绑
+  const sch = findSchedule(rec.scheduleId);
+  if (!sch || sch.date === newDate) return false;
+  const r = relinkSession(rec.id, '');
+  return !!(r && r.ok && r.unlinked);
+}
 function syncRecMins() {
   const s = document.getElementById('recStartTime').value;
   const e = document.getElementById('recEndTime').value;
@@ -5034,14 +5099,18 @@ document.getElementById('recordForm').onsubmit = e => {
   const dateStr = document.getElementById('recDate').value;
   const st = document.getElementById('recStartTime').value;
   const et = document.getElementById('recEndTime').value;
-  const mins = Math.max(1, parseInt(document.getElementById('recMinutes').value, 10) || 1);
+  const mins = parseInt(document.getElementById('recMinutes').value, 10);
   const subjObj = findSubject(document.getElementById('recSubject').value);
-  const subj = subjObj ? subjObj.name : ''; 
+  const subj = subjObj ? subjObj.name : '';
+  let detachedFromSchedule = false;
 
   const startDt = new Date(`${dateStr}T${st}:00`);
   const endDt = new Date(`${dateStr}T${et}:00`);
   // 若结束时间小于等于开始时间，视为跨午夜次日结束
   if (endDt <= startDt) endDt.setDate(endDt.getDate() + 1);
+  if (isNaN(startDt) || isNaN(endDt)) { toast('日期或时间不完整，请补全后再保存'); return; }
+  const minsErr = recordMinutesError(mins, Math.round((endDt - startDt) / 60000));
+  if (minsErr) { toast(minsErr); return; } // 不关闭弹窗，改好再存
 
   const payload = {
     date: dateStr,
@@ -5066,14 +5135,20 @@ document.getElementById('recordForm').onsubmit = e => {
       if (linkTask && linkTask.archived) { toast('该记录关联的计划所属任务已归档，冻结期间不能编辑这条记录'); return; }
       if ((linkSch.taskId || '') !== (old.taskId || '')) { toast('该记录与所属计划的任务不一致，已取消保存'); return; }
     }
+    const beforeDate = old.startedAt ? localDateStr(new Date(old.startedAt)) : old.date;
     Object.assign(old, payload);
-    // 编辑不改 scheduleId/taskId，但仍按“旧→新”统一重算（同一 id 只同步一次；悬空/已删计划安全跳过）
-    resyncSchedulesAfterSessionChange([beforeScheduleId], [old.scheduleId || '']);
+    // 改到计划日期之外则自动解绑（内部已重算旧计划）；同日编辑仍按“旧→新”统一重算
+    detachedFromSchedule = detachScheduleIfDateMoved(old, payload.date, beforeDate);
+    if (!detachedFromSchedule) {
+      resyncSchedulesAfterSessionChange([beforeScheduleId], [old.scheduleId || '']);
+    }
   } else {
     state.sessions.push({ id: uid('ses'), ...payload, taskId: '', scheduleId: '', createdAt: new Date().toISOString(), isManual: true });
   }
   document.getElementById('recordModal').classList.remove('open');
-  if (save()) toast(editId ? '专注记录已更新' : '补录记录已保存');
+  if (save()) toast(detachedFromSchedule
+    ? '专注记录已更新；日期已不在原计划当天，已自动解除计划关联'
+    : (editId ? '专注记录已更新' : '补录记录已保存'));
 };
 
 /* ========== 快速新增科目 Modal ========== */
@@ -5125,8 +5200,8 @@ function showDay(d) {
     return `<div class="task"><div class="task-main"><b>${escapeHtml(getSessionTaskName(s))}</b><div class="task-meta"><span class="subj-pill"><span class="subj-dot" style="background:${escapeHtml(color)}"></span>${escapeHtml(name)}</span><span>${fmtHM(s.startedAt)} - ${fmtHM(s.endedAt)}</span></div></div><b>${fmtMin(s.minutes)}</b></div>`;
   }).join('') : `<div class="empty">当天没有专注记录</div>`;
 }
-document.getElementById('prevMonth').onclick = () => { calMonth.setMonth(calMonth.getMonth() - 1); renderCalendar(); };
-document.getElementById('nextMonth').onclick = () => { calMonth.setMonth(calMonth.getMonth() + 1); renderCalendar(); };
+document.getElementById('prevMonth').onclick = () => { calMonth = shiftMonthFirst(calMonth, -1); renderCalendar(); };
+document.getElementById('nextMonth').onclick = () => { calMonth = shiftMonthFirst(calMonth, 1); renderCalendar(); };
 
 /* ========== 设置页与科目归档管理 ========== */
 function renderSettings() {
@@ -5229,6 +5304,8 @@ document.getElementById('saveGoals').onclick = () => {
   // 与归一化同一区间钳制，避免保存越界值（P1-11）
   state.settings.dailyGoal = Math.min(24, Math.max(0.5, +document.getElementById('dailyGoal').value || 4));
   state.settings.weeklyGoal = Math.min(168, Math.max(1, +document.getElementById('weeklyGoal').value || 25));
+  document.getElementById('dailyGoal').value = state.settings.dailyGoal;
+  document.getElementById('weeklyGoal').value = state.settings.weeklyGoal;
   if (save()) toast('学习目标已保存');
 };
 document.getElementById('studyThemeChoices').onclick = e => {
@@ -5255,9 +5332,12 @@ document.getElementById('themeChoices').onclick = e => {
   applyTheme(); if (save()) toast('主题颜色已更新');
 };
 document.getElementById('saveTimerDefaults').onclick = () => {
-  state.settings.focus = Math.min(600, Math.max(1, +document.getElementById('defaultFocus').value || 25));
-  state.settings.brk = Math.min(90, Math.max(1, +document.getElementById('defaultBreak').value || 5));
-  state.settings.longBreak = Math.min(120, Math.max(1, +document.getElementById('defaultLongBreak').value || 15));
+  state.settings.focus = Math.min(600, Math.max(1, Math.round(+document.getElementById('defaultFocus').value || 25)));
+  state.settings.brk = Math.min(90, Math.max(1, Math.round(+document.getElementById('defaultBreak').value || 5)));
+  state.settings.longBreak = Math.min(120, Math.max(1, Math.round(+document.getElementById('defaultLongBreak').value || 15)));
+  document.getElementById('defaultFocus').value = state.settings.focus;
+  document.getElementById('defaultBreak').value = state.settings.brk;
+  document.getElementById('defaultLongBreak').value = state.settings.longBreak;
   syncTimerInputs();
   // 与 updateTimerSetting 同一口径：本轮已开始（含暂停）不重置，新默认值下一轮生效（P1-5）
   const roundStarted = isRoundStarted(state.timer);
@@ -5710,6 +5790,17 @@ document.getElementById('rescueResetBtn').onclick = () => {
 };
 
 /* ========== 导出统计报告 PNG ========== */
+/* Canvas 文本按像素宽度截断加省略号，避免长科目名压到时长列（P2-2） */
+function truncateCanvasText(ctx, text, maxWidth) {
+  const str = String(text == null ? '' : text);
+  if (!ctx || typeof ctx.measureText !== 'function' || ctx.measureText(str).width <= maxWidth) return str;
+  let lo = 0, hi = str.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (ctx.measureText(str.slice(0, mid) + '…').width <= maxWidth) lo = mid; else hi = mid - 1;
+  }
+  return str.slice(0, lo) + '…';
+}
 function saveStatsPNG() {
   const { start, end, label } = getStatsPeriodRange();
   const segs = segmentsInRange(start, end);
@@ -5761,13 +5852,13 @@ function saveStatsPNG() {
     const yy = legendTop + i * rowHeight;
     const pct = total > 0 ? (e.minutes / total * 100).toFixed(1) : '0.0';
     x.fillStyle = e.color; x.beginPath(); x.arc(592, yy - 6, 8, 0, Math.PI * 2); x.fill();
-    x.fillStyle = '#fff'; x.font = '20px sans-serif'; x.fillText(e.name, 616, yy);
+    x.fillStyle = '#fff'; x.font = '20px sans-serif'; x.fillText(truncateCanvasText(x, e.name, 190), 616, yy);
     x.fillStyle = 'rgba(255,255,255,0.78)'; x.fillText(fmtMin(e.minutes), 820, yy);
     x.fillStyle = '#fff'; x.font = 'bold 20px sans-serif'; x.fillText(`${pct}%`, 1020, yy);
   });
 
   x.fillStyle = 'rgba(255,255,255,0.65)'; x.font = '15px sans-serif';
-  x.fillText(`生成时间：${new Date().toLocaleString('zh-CN')}  ·  数据来自本地真实专注记录`, 70, 910);
+  x.fillText(`生成时间：${new Date().toLocaleString('zh-CN')}  ·  数据来自本地真实专注记录`, 70, c.height - 50); // 页脚随画布高度，科目多时不与图例重叠（P2-2）
 
   const a = document.createElement('a');
   a.download = `MyTomato-V1.3-dev-统计报告-${today()}.png`;
