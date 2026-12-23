@@ -6,12 +6,13 @@
  * - 非 GET、跨域请求：不拦截
  */
 
-const CACHE = 'mytomato-r3';
+const CACHE = 'mytomato-r4';
 const NETWORK_TIMEOUT_MS = 3000;
 const CACHE_PREFIX = 'mytomato-';
 
+/* 只预缓存 './index.html' 一个入口：'./' 与它同为首页，重复缓存等于把
+   约 496KB 的单文件存两份。导航回退统一读 './index.html'（P2-3）。 */
 const CORE = [
-  './',
   './index.html',
   './manifest.webmanifest',
   './icon-180.png',
@@ -165,7 +166,7 @@ self.addEventListener('fetch', event => {
 
   if (request.mode === 'navigate') {
     event.respondWith(
-      networkFirst(request, ['./index.html', './'])
+      networkFirst(request, ['./index.html'])
     );
     return;
   }

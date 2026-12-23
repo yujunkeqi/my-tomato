@@ -1443,18 +1443,81 @@ function splitSessionByDay(session) {
   return segments.length ? segments : [{ date: session.date, minutes: mins, session }];
 }
 
-function getAllDaySegments() {
-  const out = [];
-  state.sessions.forEach(s => {
-    splitSessionByDay(s).forEach(seg => out.push(seg));
+/* ========== 统计日期索引（P2-3） ==========
+   以前 minsOnDate/segmentsInRange 每次都把全部记录重新按日拆分，renderStats
+   一次要全量拆分上百次（月图 31 天 + 热力图 84 天 + …）。改为建一次索引缓存：
+   all=全部分段（保持原记录顺序）、minutesByDate=日期→分钟、segsBySession=记录→分段。
+   失效策略（多重保险，任一触发即重建）：
+   ① sessions 数组引用或长度变化（新增走 push 改长度、删除/导入换新数组）；
+   ② persistState 保存前比对 sessions 指纹（id/日期/分钟/起止/daySeconds），
+      变了才失效——原地编辑记录保存后必然重建，计时启停等无关保存不重建；
+   ③ commitStateTransaction 提交后显式失效（导入/恢复不经 persistState）。
+   直接改内存又不保存的路径在应用内不存在；测试里 push/换数组由 ① 捕获。 */
+let _segIndex = null;
+let _sessionsVersion = 0;
+function invalidateSessionIndex() {
+  _sessionsVersion++;
+  _segIndex = null;
+}
+function sessionsFingerprint(sessions) {
+  // 注意不用 Math.imul：部分 JS 环境里它异常慢，普通乘法+|0 足够做变更检测
+  let h1 = sessions.length | 0, h2 = 5381;
+  const mixStr = str => {
+    const v = String(str || '');
+    for (let i = 0; i < v.length; i++) {
+      const c = v.charCodeAt(i);
+      h1 = (h1 * 31 + c) | 0;
+      h2 = (h2 * 33 ^ c) | 0;
+    }
+  };
+  for (const s of sessions) {
+    h1 = (h1 * 31 + Math.round((Number(s.minutes) || 0) * 1000)) | 0;
+    mixStr(s.id); mixStr(s.date); mixStr(s.startedAt); mixStr(s.endedAt); mixStr(s.mode);
+    if (s.daySeconds && typeof s.daySeconds === 'object') {
+      for (const k of Object.keys(s.daySeconds).sort()) {
+        mixStr(k);
+        h2 = (h2 * 33 + Math.round((Number(s.daySeconds[k]) || 0) * 1000)) | 0;
+      }
+    }
+  }
+  return h1 + ':' + h2;
+}
+function getSegmentIndex() {
+  let sessions = [];
+  try { if (state && Array.isArray(state.sessions)) sessions = state.sessions; } catch (_) {}
+  if (_segIndex && _segIndex.sessionsRef === sessions
+      && _segIndex.length === sessions.length
+      && _segIndex.version === _sessionsVersion) {
+    return _segIndex;
+  }
+  const all = [];
+  const minutesByDate = new Map();
+  const segsBySession = new Map();
+  sessions.forEach(s => {
+    const segs = splitSessionByDay(s);
+    segsBySession.set(s, segs);
+    segs.forEach(seg => {
+      all.push(seg);
+      minutesByDate.set(seg.date, (minutesByDate.get(seg.date) || 0) + seg.minutes);
+    });
   });
-  return out;
+  _segIndex = {
+    sessionsRef: sessions, length: sessions.length, version: _sessionsVersion,
+    fingerprint: sessionsFingerprint(sessions),
+    all, minutesByDate, segsBySession
+  };
+  return _segIndex;
+}
+function getAllDaySegments() {
+  return getSegmentIndex().all.slice();
 }
 function segmentsInRange(start, end) {
-  return getAllDaySegments().filter(seg => seg.date >= start && seg.date <= end);
+  return getSegmentIndex().all.filter(seg => seg.date >= start && seg.date <= end);
 }
 function sessionsTouchingRange(start, end) {
-  return state.sessions.filter(s => splitSessionByDay(s).some(seg => seg.minutes > 0 && seg.date >= start && seg.date <= end));
+  const idx = getSegmentIndex();
+  return state.sessions.filter(s => (idx.segsBySession.get(s) || [])
+    .some(seg => seg.minutes > 0 && seg.date >= start && seg.date <= end));
 }
 /* 番茄次数统一口径（P1-7）：按分段分钟 > 0 的触及日/区间计数，跨午夜两天各计 1 次；
    首页、计时页、统计页共用，避免结束日与触及日两套口径。 */
@@ -1462,11 +1525,14 @@ function pomodoroCountInRange(start, end) {
   return sessionsTouchingRange(start, end).filter(s => s.mode === 'pomodoro').length;
 }
 function sessionMinutesOnDate(session, d) {
-  return splitSessionByDay(session).filter(seg => seg.date === d)
+  // 索引里有这条记录就用缓存分段；不在 state 里的合成记录回退现场拆分
+  const cached = getSegmentIndex().segsBySession.get(session);
+  const segs = cached || splitSessionByDay(session);
+  return segs.filter(seg => seg.date === d)
     .reduce((a, seg) => a + seg.minutes, 0);
 }
 function minsOnDate(d) {
-  return segmentsInRange(d, d).reduce((a, b) => a + b.minutes, 0);
+  return getSegmentIndex().minutesByDate.get(d) || 0;
 }
 function minsToday() { return minsOnDate(today()); }
 function sumSegs(segs) { return segs.reduce((a, b) => a + b.minutes, 0); }
@@ -2732,6 +2798,7 @@ function commitStateTransaction(nextState, opts = {}) {
   // 事务提交成功后磁盘已是新数据，同步多标签页基线，避免下一次普通保存误判冲突
   if (res && res.ok === true && res.state === 'committed') {
     try { refreshDiskBaseline(); } catch (_) {}
+    invalidateSessionIndex(); // 导入/恢复换了整份 sessions，统计索引必须重建（P2-3）
   }
   return res;
 }
@@ -3756,6 +3823,11 @@ function unplannedTasks() {
    ③磁盘主数据与本页基线不一致（已被其他标签页修改）不整包覆盖，提示刷新。
    注意：localStorage 无跨标签页原子 CAS，“读→比对→写”仍有极小竞态窗口，但已消除静默覆盖的常态路径。 */
 function persistState() {
+  // 保存前内存可能已被原地修改（编辑记录等，同引用同长度）：比对 sessions 指纹，
+  // 变了才失效统计索引；计时启停等无关保存不触发重建（P2-3）
+  if (_segIndex && sessionsFingerprint(state.sessions) !== _segIndex.fingerprint) {
+    invalidateSessionIndex();
+  }
   if (loadFailure) { toast('本地数据损坏，已暂停写入。请先下载损坏数据或导入备份。'); return false; }
   try {
     const gate = inspectTxnMarkerOnLoad();
@@ -3897,6 +3969,7 @@ let statsState = {
   chartMonth: new Date()
 };
 let calMonth = new Date();
+let currentPage = 'home'; // 当前可见页：保存后只重绘这一页，切页时再渲染目标页（P2-3）
 /* 月份切换先归到 1 日再增减月，避免 1 月 31 日点下月跳过 2 月（P2-2） */
 function shiftMonthFirst(d, delta) {
   const base = (d instanceof Date && !isNaN(d)) ? d : new Date();
@@ -3922,8 +3995,12 @@ function applyTheme() {
 
 /* ========== V1.2.6 背景图应用：Image() 加载检测 + 主题遮罩适配 + 失败降级 ========== */
 let _bgLoadToken = 0; // 防止异步竞态：后发起的检测覆盖先发起的结果
+let _appliedBgKey = null;      // 当前已应用（或正在探针加载）的背景 key（P2-3 缓存）
+const _verifiedBgKeys = new Set(); // 已成功解码过的背景，切回来直接应用不再探针
 function applySolidBackground(reasonToast) {
   state.settings.bg = 'solid';
+  _appliedBgKey = 'solid';
+  _bgLoadToken++; // 作废在途探针，避免旧图后到覆盖纯色
   document.documentElement.setAttribute('data-bg', 'solid');
   const layer = document.getElementById('bgLayer');
   const welcome = document.getElementById('welcomeCard');
@@ -3938,78 +4015,112 @@ function applySolidBackground(reasonToast) {
   if (reasonToast) toast(reasonToast);
 }
 
-function applyBackground() {
-  const bg = normalizeBgKey(state.settings.bg);
-  state.settings.bg = bg;
-  document.documentElement.setAttribute('data-bg', bg);
-
+/* 背景应用缓存（P2-3）：applyTheme 在每次保存的 renderAll 里都会走到这里，
+   背景没变时绝不重复 Image() 探针解码大图、也不重设缩略图 data URL。 */
+function applyBgThumbs() {
+  document.querySelectorAll('[data-sw]').forEach(sw => {
+    const key = sw.dataset.sw;
+    if (BG_IMAGES[key] && sw.dataset.bgThumb !== key) {
+      sw.style.backgroundImage = `url("${BG_IMAGES[key]}")`;
+      sw.dataset.bgThumb = key; // 已设置标记，后续保存不再重复塞完整 data URL
+    }
+  });
+}
+function paintBackground(bg, src) {
   const layer = document.getElementById('bgLayer');
   const welcome = document.getElementById('welcomeCard');
   const banner = document.getElementById('motivationBanner');
-
-  // 纯色：立即应用，无需加载图片
-  if (bg === 'solid' || !BG_IMAGES[bg]) {
-    if (layer) layer.style.backgroundImage = 'none';
-    if (welcome) {
+  if (layer) layer.style.backgroundImage = `url("${src}")`;
+  // 首页欢迎区：晨光 / 深夜 用图片封面
+  if (welcome) {
+    if (bg === 'morning_study' || bg === 'night_study') {
+      welcome.classList.add('bg-photo');
+      welcome.style.backgroundImage = `url("${src}")`;
+    } else {
       welcome.classList.remove('bg-photo');
       welcome.style.backgroundImage = '';
     }
-    if (banner) banner.style.backgroundImage = '';
-    document.querySelectorAll('[data-sw]').forEach(sw => {
-      const key = sw.dataset.sw;
-      if (BG_IMAGES[key]) sw.style.backgroundImage = `url("${BG_IMAGES[key]}")`;
-    });
+  }
+  // 励志横幅：逐梦上岸作横幅背景
+  if (banner) {
+    banner.style.backgroundImage = bg === 'dream_shore' ? `url("${src}")` : '';
+  }
+}
+function clearBackgroundLayers() {
+  const layer = document.getElementById('bgLayer');
+  const welcome = document.getElementById('welcomeCard');
+  const banner = document.getElementById('motivationBanner');
+  if (layer) layer.style.backgroundImage = 'none';
+  if (welcome) {
+    welcome.classList.remove('bg-photo');
+    welcome.style.backgroundImage = '';
+  }
+  if (banner) banner.style.backgroundImage = '';
+}
+
+function applyBackground() {
+  const bg = normalizeBgKey(state.settings.bg);
+  state.settings.bg = bg;
+  if (bg === _appliedBgKey) return; // 未变化：探针与缩略图全部跳过
+  document.documentElement.setAttribute('data-bg', bg);
+
+  // 纯色：立即应用，无需加载图片
+  if (bg === 'solid' || !BG_IMAGES[bg]) {
+    _appliedBgKey = 'solid';
+    _bgLoadToken++; // 作废在途探针，避免旧图后到覆盖纯色
+    clearBackgroundLayers();
+    applyBgThumbs();
     return;
   }
 
   const src = BG_IMAGES[bg];
-  const token = ++_bgLoadToken;
+  _appliedBgKey = bg;
+  applyBgThumbs(); // 设置页背景预览缩略图（不依赖加载成功，仅作预览；只设一次）
+  if (_verifiedBgKeys.has(bg)) { paintBackground(bg, src); return; }
 
+  const token = ++_bgLoadToken;
   // 使用 Image() 实际解码检测，避免仅 try-catch 无法发现坏图；注意：不得在 onload 前误判失败
   const probe = new Image();
   probe.onload = function () {
     if (token !== _bgLoadToken) return; // 已被更新的请求覆盖
-    if (layer) layer.style.backgroundImage = `url("${src}")`;
-    // 首页欢迎区：晨光 / 深夜 用图片封面
-    if (welcome) {
-      if (bg === 'morning_study' || bg === 'night_study') {
-        welcome.classList.add('bg-photo');
-        welcome.style.backgroundImage = `url("${src}")`;
-      } else {
-        welcome.classList.remove('bg-photo');
-        welcome.style.backgroundImage = '';
-      }
-    }
-    // 励志横幅：逐梦上岸作横幅背景
-    if (banner) {
-      if (bg === 'dream_shore') {
-        banner.style.backgroundImage = `url("${src}")`;
-      } else {
-        banner.style.backgroundImage = '';
-      }
-    }
+    _verifiedBgKeys.add(bg);
+    paintBackground(bg, src);
   };
   probe.onerror = function () {
     if (token !== _bgLoadToken) return;
+    _appliedBgKey = null; // 失败不缓存，用户重新选择时可重试
     applySolidBackground('背景图片加载失败，已自动恢复纯色背景');
     try { renderSettings(); } catch (e) {}
   };
   probe.src = src;
+}
 
-  // 设置页背景预览缩略图（不依赖加载成功，仅作预览）
-  document.querySelectorAll('[data-sw]').forEach(sw => {
-    const key = sw.dataset.sw;
-    if (BG_IMAGES[key]) sw.style.backgroundImage = `url("${BG_IMAGES[key]}")`;
-  });
+/* 重绘时不覆盖正在编辑的输入框：后台保存（计时结算等）触发 renderAll 时，
+   用户未保存的输入不能被状态值冲掉、焦点不能丢（审查潜在风险 9） */
+function setValueIfNotFocused(id, value) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  if (document.activeElement === el) return;
+  el.value = value;
+}
+function isEditingWithin(id) {
+  const root = document.getElementById(id);
+  const ae = document.activeElement;
+  return !!(root && ae && ae !== document.body
+    && typeof root.contains === 'function' && root.contains(ae)
+    && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName || ''));
 }
 
 function showPage(p) {
+  currentPage = p;
   document.querySelectorAll('.page').forEach(x => x.classList.toggle('active', x.id === 'page-' + p));
   document.querySelectorAll('[data-page]').forEach(x => x.classList.toggle('active', x.dataset.page === p));
   document.getElementById('pageTitle').textContent = ({
     home: '今日概览', timer: '专注计时', tasks: '任务清单',
     stats: '数据统计', calendar: '学习日历', settings: '设置与备份'
   })[p];
+  // 切到哪页渲染哪页：保存时没重绘的页面在这里拿到最新数据（P2-3）
+  if (p === 'home') renderHome();
   if (p === 'stats') renderStats();
   if (p === 'calendar') renderCalendar();
   if (p === 'tasks') renderTasks();
@@ -4022,7 +4133,9 @@ document.getElementById('dateText').textContent = new Date().toLocaleDateString(
 
 /* ========== 核心统计指标 ========== */
 function calcActiveDaysSet() {
-  return new Set(getAllDaySegments().filter(s => s.minutes > 0).map(s => s.date));
+  const out = new Set();
+  getSegmentIndex().minutesByDate.forEach((mins, date) => { if (mins > 0) out.add(date); });
+  return out;
 }
 function calcStreak() {
   const active = calcActiveDaysSet();
@@ -4212,10 +4325,14 @@ function renderTasks() {
   const filter = document.getElementById('taskFilter').value;
   const sub = document.getElementById('taskSubjectFilter').value;
   const allSubjNames = [...new Set([...getActiveSubjects().map(s => s.name), ...state.tasks.map(t => t.subject).filter(Boolean)])];
-  document.getElementById('taskSubjectFilter').innerHTML = '<option value="all">全部科目</option>' + allSubjNames.map(s => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('');
-  document.getElementById('taskSubjectFilter').value = allSubjNames.includes(sub) ? sub : 'all';
-
-  populateSubjectSelect(document.getElementById('taskSubject'), document.getElementById('taskSubject').value || '', true, '不指定科目');
+  // 正在操作筛选/科目下拉时不重建选项，避免焦点与展开状态被打断
+  if (document.activeElement !== document.getElementById('taskSubjectFilter')) {
+    document.getElementById('taskSubjectFilter').innerHTML = '<option value="all">全部科目</option>' + allSubjNames.map(s => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('');
+    document.getElementById('taskSubjectFilter').value = allSubjNames.includes(sub) ? sub : 'all';
+  }
+  if (document.activeElement !== document.getElementById('taskSubject')) {
+    populateSubjectSelect(document.getElementById('taskSubject'), document.getElementById('taskSubject').value || '', true, '不指定科目');
+  }
 
   const curSub = document.getElementById('taskSubjectFilter').value;
   const curSubjId = findSubject(curSub) ? findSubject(curSub).id : '';
@@ -4413,44 +4530,53 @@ let _timerTaskSig = null;
 let _timerSubjSig = null;
 let _timerDotsSig = null;
 
-function renderTimer() {
+/* light=true 为 tick 轻量更新：只刷时间文本/进度环/按钮/圆点，
+   跳过下拉签名构建与今日统计（结算、切页、日期变化时走全量 renderTimer） */
+function renderTimer(light) {
   const t = state.timer;
   mode = t.mode || mode;
-  document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+  if (!light) {
+    document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+  }
 
   const taskSel = document.getElementById('timerTask');
   const prevTaskVal = t.taskId || '';
   const curTask = state.tasks.find(tk => tk.id === prevTaskVal);
   // 下拉列表只包含「未完成且未归档」的任务：当前任务一旦被标记完成/归档，立即从列表消失
-  const linkable = getLinkableTasks();
-  const taskSig = linkable.map(tk => tk.id + '\u0001' + tk.name + '\u0001' + (tk.subject || '')).join('\u0002');
-  if (taskSig !== _timerTaskSig) {
+  const linkable = light ? [] : getLinkableTasks();
+  const taskSig = light ? _timerTaskSig
+    : linkable.map(tk => tk.id + '\u0001' + tk.name + '\u0001' + (tk.subject || '')).join('\u0002');
+  if (!light && taskSig !== _timerTaskSig) {
     _timerTaskSig = taskSig;
     taskSel.innerHTML = '<option value="">自由专注</option>' + linkable.map(tk =>
       `<option value="${escapeHtml(tk.id)}">${escapeHtml(tk.name)}${tk.subject ? ' · ' + escapeHtml(tk.subject) : ''}</option>`
     ).join('');
   }
   // 下拉只回显“可关联”的任务；本轮已锁定的完成/归档任务不再进下拉，改由只读区域展示
-  if (curTask && isTaskLinkable(curTask)) {
+  if (light) {
+    // tick 不碰下拉 value，避免打断用户正在展开的选择
+  } else if (curTask && isTaskLinkable(curTask)) {
     if (taskSel.value !== curTask.id) taskSel.value = curTask.id;
   } else {
     if (taskSel.value !== '') taskSel.value = '';
     if (!curTask && prevTaskVal && state.timer && state.timer.taskId) state.timer.taskId = ''; // 任务已被删除
   }
-  renderRoundTask(t, curTask);
+  if (!light) renderRoundTask(t, curTask);
 
   // 科目下拉同理：只有科目库或当前选中值变化时才重建
   const subjVal = t.subjectId || t.subject || '';
-  const subjSig = (state.subjects || []).map(x => x.id + ':' + x.name + ':' + x.color).join('|') + '#' + subjVal;
-  if (subjSig !== _timerSubjSig) {
+  const subjSig = light ? _timerSubjSig
+    : (state.subjects || []).map(x => x.id + ':' + x.name + ':' + x.color).join('|') + '#' + subjVal;
+  if (!light && subjSig !== _timerSubjSig) {
     _timerSubjSig = subjSig;
     const subjSel = document.getElementById('timerSubject');
     populateSubjectSelect(subjSel, subjVal, true, '未分类 / 自由专注');
   }
 
-  const curSubjName = t.subject || '未分类';
-  document.getElementById('timerSubjText').textContent = curSubjName;
-  document.getElementById('timerSubjDot').style.background = getSubjectColor(t.subject);
+  if (!light) {
+    document.getElementById('timerSubjText').textContent = t.subject || '未分类';
+    document.getElementById('timerSubjDot').style.background = getSubjectColor(t.subject);
+  }
 
   const ring = document.getElementById('timerRing');
   const inBreak = isBreakPhase(t);
@@ -4506,8 +4632,10 @@ function renderTimer() {
   document.getElementById('skipBreakBtn').style.display = inBreak ? 'inline-block' : 'none';
   document.getElementById('endBreakBtn').style.display = inBreak ? 'inline-block' : 'none';
 
-  document.getElementById('timerToday').textContent = pomodoroCountInRange(today(), today()) + ' 个番茄'; // 与首页/统计同一口径
-  document.getElementById('timerTodayTime').textContent = fmtMin(minsToday()) + ' 专注';
+  if (!light) {
+    document.getElementById('timerToday').textContent = pomodoroCountInRange(today(), today()) + ' 个番茄'; // 与首页/统计同一口径
+    document.getElementById('timerTodayTime').textContent = fmtMin(minsToday()) + ' 专注';
+  }
 }
 
 document.getElementById('timerTask').onchange = e => {
@@ -4803,10 +4931,13 @@ function notifyTimer(body, title) {
   } catch (_) {}
 }
 
+let _lastTickDate = today();
 function tick() {
   const t = state.timer;
   if (!t) return;
+  let settled = false;
   if (t.running && t.mode !== 'stopwatch' && currentRemaining() <= 0) {
+    settled = true;
     // 必须在结算/退出休息前捕获阶段：exitBreakToFocus 会换成新计时器，
     // 之后再判断 remaining 读到的是新计时器，休息结束通知永远不可达（P1-3）。
     const wasBreak = isBreakPhase(t);
@@ -4830,9 +4961,20 @@ function tick() {
         : '专注完成，记录已保存，已回到空闲状态。');
     }
   }
-  // 只有计时页处于显示状态时才重绘，避免在其它页面反复重建下拉选项
-  const timerPage = document.getElementById('page-timer');
-  if (timerPage && timerPage.classList.contains('active')) renderTimer();
+  // 日期变化（跨午夜不关页）：今日统计口径变了，当前页全量刷新一次
+  const nowDate = today();
+  if (nowDate !== _lastTickDate) {
+    _lastTickDate = nowDate;
+    if (currentPage === 'timer') renderTimer();
+    else if (currentPage === 'home') renderHome();
+    return;
+  }
+  // 结算已走 save()→renderAll() 全量刷新当前页（含今日统计），不再重复渲染；
+  // 运行中只做轻量时钟更新；暂停/空闲画面静止，不再每 500ms 无谓重绘（P2-3）。
+  // 到期检测与回前台校准不受影响：上面到期分支与 visibilitychange/pageshow/focus 仍走 tick。
+  if (currentPage === 'timer' && state.timer && (settled || state.timer.running)) {
+    renderTimer(true); // 结算保存失败时 renderAll 没跑，这里保证时钟画面跟上新状态
+  }
 }
 
 function syncTimerInputs() {
@@ -4970,7 +5112,7 @@ function getStatsPeriodRange() {
     end = localDateStr(new Date(dt.getFullYear(), dt.getMonth() + 1, 0));
     label = `${dt.getFullYear()}年${dt.getMonth() + 1}月`;
   } else if (statsState.range === 'all') {
-    const allDates = getAllDaySegments().map(seg => seg.date).filter(Boolean).sort();
+    const allDates = [...getSegmentIndex().minutesByDate.keys()].filter(Boolean).sort();
     start = allDates.length ? allDates[0] : today();
     end = allDates.length ? allDates[allDates.length - 1] : today();
     label = '全部历史记录';
@@ -5008,8 +5150,8 @@ function renderStats() {
   document.querySelectorAll('#statsViewSeg button').forEach(b => b.classList.toggle('active', b.dataset.view === statsState.view));
   document.querySelectorAll('#statsRangeSeg button').forEach(b => b.classList.toggle('active', b.dataset.range === statsState.range));
   document.getElementById('customRangeRow').classList.toggle('show', statsState.range === 'custom');
-  document.getElementById('customStart').value = statsState.customStart;
-  document.getElementById('customEnd').value = statsState.customEnd;
+  setValueIfNotFocused('customStart', statsState.customStart);
+  setValueIfNotFocused('customEnd', statsState.customEnd);
 
   const { start, end, label } = getStatsPeriodRange();
   const segs = segmentsInRange(start, end);
@@ -5046,8 +5188,9 @@ function renderStats() {
           const name = getSubjectDisplayName(s);
           const color = getSubjectColor(s.subjectId || name);
           const isCross = s.startedAt && s.endedAt && localDateStr(new Date(s.startedAt)) !== localDateStr(new Date(s.endedAt));
-          const rangeMinsOfRec = segmentsInRange(start, end)
-            .filter(seg => seg.session === s).reduce((a, seg) => a + seg.minutes, 0);
+          const rangeMinsOfRec = (getSegmentIndex().segsBySession.get(s) || [])
+            .filter(seg => seg.date >= start && seg.date <= end)
+            .reduce((a, seg) => a + seg.minutes, 0);
           const durTxt = Math.abs(rangeMinsOfRec - s.minutes) > 0.01
             ? `本期 ${fmtMin(rangeMinsOfRec)} · 共 ${fmtMin(s.minutes)}` : fmtMin(s.minutes);
           const timeRange = isCross
@@ -5359,11 +5502,11 @@ document.getElementById('nextMonth').onclick = () => { calMonth = shiftMonthFirs
 function renderSettings() {
   document.querySelectorAll('[data-study-theme]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.studyTheme === (state.settings.theme || 'library'))));
   document.querySelectorAll('[data-bg]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.bg === state.settings.bg)));
-  document.getElementById('dailyGoal').value = state.settings.dailyGoal;
-  document.getElementById('weeklyGoal').value = state.settings.weeklyGoal;
-  document.getElementById('defaultFocus').value = state.settings.focus;
-  document.getElementById('defaultBreak').value = state.settings.brk;
-  document.getElementById('defaultLongBreak').value = state.settings.longBreak;
+  setValueIfNotFocused('dailyGoal', state.settings.dailyGoal);
+  setValueIfNotFocused('weeklyGoal', state.settings.weeklyGoal);
+  setValueIfNotFocused('defaultFocus', state.settings.focus);
+  setValueIfNotFocused('defaultBreak', state.settings.brk);
+  setValueIfNotFocused('defaultLongBreak', state.settings.longBreak);
   document.getElementById('dataSummary').textContent = `V1.3-dev · ${state.subjects.filter(s => !s.archived).length} 个常用科目（${state.subjects.filter(s => s.archived).length} 已归档） · ${state.tasks.filter(t => !t.archived).length} 个任务（${state.tasks.filter(t => !t.archived && t.done).length} 已完成 · ${state.tasks.filter(t => t.archived).length} 已归档） · ${state.sessions.length} 条专注记录`;
   const schemaEl = document.getElementById('schemaSummary');
   if (schemaEl) {
@@ -5386,6 +5529,8 @@ function renderSettings() {
   refreshPreImportRestoreButton();
   renderBackupList();
 
+  // 正在改科目颜色时不重建列表，避免输入框被销毁丢焦点；已有事件绑定保持有效
+  if (isEditingWithin('subjectMgrList')) return;
   const sortedSubjs = [...state.subjects].sort((a, b) => (a.archived ? 1 : 0) - (b.archived ? 1 : 0));
   document.getElementById('subjectMgrList').innerHTML = sortedSubjs.map(s => {
     const statusBadge = s.archived
@@ -6022,13 +6167,17 @@ document.getElementById('saveStatsImage').onclick = saveStatsPNG;
 
 /* ========== 初始化 ========== */
 function renderAll() {
-  applyTheme();
-  renderHome();
-  renderTasks();
-  renderTimer();
-  renderSettings();
-  if (document.getElementById('page-stats').classList.contains('active')) renderStats();
-  if (document.getElementById('page-calendar').classList.contains('active')) renderCalendar();
+  applyTheme(); // 背景未变时内部直接跳过探针/缩略图（P2-3）
+  // 只重绘当前可见页：其余页面切过去时由 showPage 渲染，不再每次保存全量重绘。
+  // 保存失败/冲突提示走 toast，不依赖重绘；计时结算跨页时当前页指标照常更新，
+  // 计时页本身切过去时 renderTimer 拿最新状态，不丢状态。
+  if (currentPage === 'home') renderHome();
+  else if (currentPage === 'timer') renderTimer();
+  else if (currentPage === 'tasks') renderTasks();
+  else if (currentPage === 'stats') renderStats();
+  else if (currentPage === 'calendar') renderCalendar();
+  else if (currentPage === 'settings') renderSettings();
+  else renderHome();
 }
 
 applyTheme();
@@ -6044,10 +6193,18 @@ window.addEventListener('pageshow', tick);
 window.addEventListener('focus', tick);
 checkDue();
 setInterval(checkDue, 60000);
-window.addEventListener('resize', () => {
-  drawBars('homeChart', lastDays(7), false);
-  if (document.getElementById('page-stats').classList.contains('active')) renderStats();
-});
+/* resize 防抖：拖动窗口/旋转屏幕会连发事件，只在停下 150ms 后重绘当前页图表一次（P2-3） */
+let _resizeTimer = null;
+function scheduleResizeRender() {
+  if (_resizeTimer) clearTimeout(_resizeTimer);
+  _resizeTimer = setTimeout(() => {
+    _resizeTimer = null;
+    if (currentPage === 'home') drawBars('homeChart', lastDays(7), false);
+    else if (currentPage === 'stats') renderStats();
+    // 其他页面没有 canvas 图表（计时环是 CSS），无需重绘
+  }, 150);
+}
+window.addEventListener('resize', scheduleResizeRender);
 
 /* ===== PWA：Service Worker 注册 + 存储持久化 =====
    仅在 http(s) 下注册；直接用 file:// 双击打开时自动跳过，不影响原有功能 */
