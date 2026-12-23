@@ -4212,6 +4212,25 @@ document.getElementById('timerSubject').onchange = e => {
 
 function startPause() {
   const t = state.timer;
+  // 到期瞬间点“暂停”：先按到期结算，不能把 remaining=0 存成暂停态，
+  // 否则恢复时会被当成新一轮重置，整轮专注丢失（P1-4）。
+  if (t.running && t.mode !== 'stopwatch' && currentRemaining() <= 0) { tick(); return; }
+  // 已暂停在 0 秒的旧状态（到期瞬间暂停落盘）点“继续”：同样先结算本轮，而不是重置。
+  if (!t.running && t.mode !== 'stopwatch' && currentRemaining() <= 0
+      && (t.sessionStartAt || isBreakPhase(t))) {
+    if (isBreakPhase(t)) {
+      exitBreakToFocus('休息结束，可以开始下一轮专注');
+      notifyTimer('休息结束，可以开始下一轮专注了！');
+    } else {
+      finishTimer(false);
+      const after = state.timer;
+      notifyTimer(isBreakPhase(after) && after.running
+        ? '专注完成，已自动进入休息倒计时！'
+        : '专注完成，记录已保存，已回到空闲状态。');
+    }
+    renderTimer();
+    return;
+  }
   if (t.running) {
     if (t.mode === 'stopwatch') t.elapsed = currentElapsed();
     else t.remaining = currentRemaining();
@@ -4230,7 +4249,8 @@ function startPause() {
       renderTimer();
       return;
     }
-    if (t.elapsed === 0 && t.remaining <= 0 && t.mode !== 'stopwatch') {
+    // 只有从未开始过的新一轮才允许把 0 秒重置为完整时长；已开始过的轮次在上方先结算（P1-4）
+    if (t.elapsed === 0 && t.remaining <= 0 && t.mode !== 'stopwatch' && !t.sessionStartAt) {
       t.remaining = state.settings.focus * 60;
       t.planned = t.remaining;
     }
@@ -4296,7 +4316,10 @@ function finishTimer(manual = false, opts = {}) {
       ? secsOverride
       : (t.mode === 'stopwatch' ? currentElapsed() : (t.planned || state.settings.focus * 60) - currentRemaining());
     const minutes = Math.floor(secs / 60);
-    const keepTask = t.taskId || '', keepSubj = t.subject || '';
+    const keepTask = t.taskId || '', keepSubj = t.subject || '', keepSubjId = t.subjectId || '';
+    // 结算前捕获本轮真实模式：页面刚加载时全局 mode 还是默认值 pomodoro，
+    // 恢复结算若读全局 mode，关页到期的倒计时会变回番茄钟（P1-6）。
+    const timerMode = t.mode || mode;
     const prevCount = Number(t.pomodoroCount) || 0;
     let savedRecordMsg = ''; // 记录落盘成功后才提示，避免保存失败仍报成功
 
@@ -4346,9 +4369,12 @@ function finishTimer(manual = false, opts = {}) {
     // P0-2：补偿结算后不自动进入休息，直接回到空闲状态，避免隔天重开又启动一次休息倒计时
     if (opts && opts.recovered) {
       state.timer = freshTimer(true);
-      state.timer.mode = mode;
+      state.timer.mode = timerMode;
+      // 自动跑完的番茄即使是恢复结算也计入本轮周期，只是不自动启动休息（P1-6）
+      state.timer.pomodoroCount = timerMode === 'pomodoro' ? prevCount + 1 : prevCount;
       state.timer.taskId = resolveKeepTaskId(keepTask);
       state.timer.subject = keepSubj;
+      state.timer.subjectId = keepSubjId;
       if (save()) {
         if (savedRecordMsg) toast(savedRecordMsg);
         toast('检测到上一轮计时已结束，已按计划结束时刻补记，计时器已回到空闲');
@@ -4382,9 +4408,10 @@ function finishTimer(manual = false, opts = {}) {
     }
 
     state.timer = freshTimer(true);
-    state.timer.mode = mode;
+    state.timer.mode = timerMode;
     state.timer.taskId = resolveKeepTaskId(keepTask);
     state.timer.subject = keepSubj;
+    state.timer.subjectId = keepSubjId;
     if (save() && savedRecordMsg) toast(savedRecordMsg);
   } finally {
     finishingGuard = false;
@@ -4405,34 +4432,55 @@ document.getElementById('resetBtn').onclick = () => {
   saveQuiet(); renderTimer();
 };
 
+/* 计时结束通知：移动端优先走 Service Worker 的 showNotification（部分浏览器
+   直接 new Notification() 会抛错）；失败回退构造器，全部捕获，绝不中断 tick。
+   不加声音/震动：无现有设置开关，默认不打扰，系统通知本身可带提示音（P1-3）。 */
+function notifyTimer(body, title) {
+  try {
+    if (!('Notification' in window) || Notification.permission !== 'granted') return;
+    const fallback = () => { try { new Notification(title || 'My Tomato', { body }); } catch (_) {} };
+    if (navigator.serviceWorker && typeof navigator.serviceWorker.getRegistration === 'function') {
+      navigator.serviceWorker.getRegistration().then(reg => {
+        if (reg && typeof reg.showNotification === 'function') {
+          return reg.showNotification(title || 'My Tomato', { body });
+        }
+        fallback();
+        return null;
+      }).catch(fallback);
+    } else {
+      fallback();
+    }
+  } catch (_) {}
+}
+
 function tick() {
   const t = state.timer;
   if (!t) return;
-  // P0-2：休息阶段在关闭页面期间到期，直接回到空闲，不补记任何专注时间
-  if (t.running && isBreakPhase(t) && t.mode !== 'stopwatch' && currentRemaining() <= 0) {
-    exitBreakToFocus('休息已在后台结束，可以开始专注');
-  }
   if (t.running && t.mode !== 'stopwatch' && currentRemaining() <= 0) {
+    // 必须在结算/退出休息前捕获阶段：exitBreakToFocus 会换成新计时器，
+    // 之后再判断 remaining 读到的是新计时器，休息结束通知永远不可达（P1-3）。
     const wasBreak = isBreakPhase(t);
-    // P0-2：页面没关但被休眠/长时间挂起时，也会在很久之后才发现“已到点”。
-    // 与关闭页面重开一样，按“开始时刻 + 本段剩余时长”补记，避免记录跨度被拉长到几小时。
-    const plannedEnd = Number(t.startedAt) + (Number(t.remaining) || 0) * 1000;
-    if (!wasBreak && Number.isFinite(plannedEnd) && Date.now() - plannedEnd > 60000) {
-      finishTimer(false, { endAtMs: plannedEnd, secs: Number(t.planned) || t.remaining, recovered: true });
+    if (wasBreak) {
+      // 休息到期直接回到空闲，不补记专注时间；通知在退出后发，文案与真实状态一致
+      exitBreakToFocus('休息已结束，可以开始专注');
+      notifyTimer('休息结束，可以开始下一轮专注了！');
     } else {
-      finishTimer(false);
-    }
-    if ('Notification' in window && Notification.permission === 'granted') {
+      // 页面没关但被休眠/长时间挂起时，也会在很久之后才发现“已到点”。
+      // 与关闭页面重开一样，按“开始时刻 + 本段剩余时长”补记，避免记录跨度被拉长。
+      const plannedEnd = Number(t.startedAt) + (Number(t.remaining) || 0) * 1000;
+      if (Number.isFinite(plannedEnd) && Date.now() - plannedEnd > 60000) {
+        finishTimer(false, { endAtMs: plannedEnd, secs: Number(t.planned) || t.remaining, recovered: true });
+      } else {
+        finishTimer(false);
+      }
       // 通知文案必须与结算后的真实状态一致：补偿结算会回到空闲，不会自动进入休息
       const after = state.timer;
-      const inBreakNow = isBreakPhase(after) && after.running;
-      const body = wasBreak
-        ? '休息结束，可以开始下一轮专注了！'
-        : (inBreakNow ? '专注完成，已自动进入休息倒计时！' : '专注完成，记录已保存，已回到空闲状态。');
-      new Notification('My Tomato', { body });
+      notifyTimer(isBreakPhase(after) && after.running
+        ? '专注完成，已自动进入休息倒计时！'
+        : '专注完成，记录已保存，已回到空闲状态。');
     }
   }
-  // P0-3：只有计时页处于显示状态时才重绘，避免在其它页面反复重建下拉选项
+  // 只有计时页处于显示状态时才重绘，避免在其它页面反复重建下拉选项
   const timerPage = document.getElementById('page-timer');
   if (timerPage && timerPage.classList.contains('active')) renderTimer();
 }
@@ -4453,12 +4501,20 @@ function updateTimerSetting(id, raw) {
   if (!Number.isFinite(value)) value = state.settings[keyMap[id]];
   value = Math.max(limits[0], Math.min(limits[1], value));
   input.value = value;
+  const prevValue = state.settings[keyMap[id]];
   state.settings[keyMap[id]] = value;
   const t = state.timer;
-  if (t && !t.running && (!t.elapsed || t.elapsed === 0)) {
-    if (id === 'focusMins' && (t.mode === 'pomodoro' || t.mode === 'countdown') && t.phase === 'focus') { t.remaining = value * 60; t.planned = value * 60; }
-    if (id === 'breakMins' && t.phase === 'break') { t.remaining = value * 60; t.planned = value * 60; }
-    if (id === 'longBreakMins' && t.phase === 'longBreak') { t.remaining = value * 60; t.planned = value * 60; }
+  const affectsCurrent = !!t && (
+    (id === 'focusMins' && (t.mode === 'pomodoro' || t.mode === 'countdown') && t.phase === 'focus')
+    || (id === 'breakMins' && t.phase === 'break')
+    || (id === 'longBreakMins' && t.phase === 'longBreak'));
+  // 本轮已开始（含暂停在中间：sessionStartAt 已写或 remaining<planned）时绝不重置
+  // remaining/planned，否则已专注进度被丢弃；新时长只对下一轮生效（P1-5）。
+  // 旧判断只看 elapsed，而暂停时 elapsed 不更新，正是丢进度的原因。
+  if (affectsCurrent && !t.running && !isRoundStarted(t)) {
+    t.remaining = value * 60; t.planned = value * 60;
+  } else if (affectsCurrent && isRoundStarted(t) && value !== prevValue) {
+    toast('本轮已开始，新时长将从下一轮生效');
   }
   saveQuiet(); renderTimer();
 }
@@ -5023,11 +5079,13 @@ document.getElementById('saveTimerDefaults').onclick = () => {
   state.settings.brk = Math.max(1, +document.getElementById('defaultBreak').value || 5);
   state.settings.longBreak = Math.max(1, +document.getElementById('defaultLongBreak').value || 15);
   syncTimerInputs();
-  if (!state.timer.running && state.timer.elapsed === 0 && state.timer.phase === 'focus') {
+  // 与 updateTimerSetting 同一口径：本轮已开始（含暂停）不重置，新默认值下一轮生效（P1-5）
+  const roundStarted = isRoundStarted(state.timer);
+  if (!state.timer.running && !roundStarted && state.timer.phase === 'focus') {
     state.timer.remaining = state.settings.focus * 60;
     state.timer.planned = state.timer.remaining;
   }
-  if (save()) toast('计时默认值已保存');
+  if (save()) toast(roundStarted ? '计时默认值已保存，本轮已开始，新时长将从下一轮生效' : '计时默认值已保存');
 };
 document.getElementById('notifyBtn').onclick = async () => {
   if (!('Notification' in window)) { toast('当前浏览器不支持通知'); return; }
@@ -5037,7 +5095,7 @@ document.getElementById('notifyBtn').onclick = async () => {
 function checkDue() {
   const due = state.tasks.filter(t => !t.done && !t.archived && t.due && t.due <= today());
   if (due.length && 'Notification' in window && Notification.permission === 'granted' && sessionStorage.getItem('dueNotifiedDate') !== today()) {
-    new Notification('My Tomato · 任务提醒', { body: `你有 ${due.length} 个已到期或逾期任务，请查看任务清单。` });
+    notifyTimer(`你有 ${due.length} 个已到期或逾期任务，请查看任务清单。`, 'My Tomato · 任务提醒');
     sessionStorage.setItem('dueNotifiedDate', today());
   }
 }
@@ -5466,6 +5524,11 @@ recoverStaleTimer();
 refreshRescueBanner();
 renderAll();
 setInterval(tick, 500);
+/* 后台/锁屏期间 interval 会被挂起或节流；回到前台立即校准一次，
+   到期结算与通知不必等下一个 500ms tick（P1-3）。tick 本身幂等。 */
+document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
+window.addEventListener('pageshow', tick);
+window.addEventListener('focus', tick);
 checkDue();
 setInterval(checkDue, 60000);
 window.addEventListener('resize', () => {
@@ -5477,8 +5540,40 @@ window.addEventListener('resize', () => {
    仅在 http(s) 下注册；直接用 file:// 双击打开时自动跳过，不影响原有功能 */
 (function initPWA() {
   if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+    // 首次安装时还没有 controller，不提示“新版本”；之后 controller 变化才算更新（P1-9）
+    const hadController = !!navigator.serviceWorker.controller;
+    let updatePrompted = false;
+    const promptUpdate = () => {
+      if (!hadController || updatePrompted) return;
+      updatePrompted = true;
+      // 只提示不强制刷新：计时中刷新会打断专注，方便时手动刷新即可拿到新版
+      toast(state.timer && state.timer.running
+        ? '新版本已就绪，本轮计时结束后刷新页面即可更新'
+        : '新版本已就绪，刷新页面即可更新');
+    };
+    if (typeof navigator.serviceWorker.addEventListener === 'function') {
+      navigator.serviceWorker.addEventListener('controllerchange', promptUpdate);
+    }
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
+      navigator.serviceWorker.register('./sw.js', { scope: './' }).then(reg => {
+        if (reg && typeof reg.addEventListener === 'function') {
+          reg.addEventListener('updatefound', () => {
+            const installing = reg.installing;
+            if (installing && typeof installing.addEventListener === 'function') {
+              installing.addEventListener('statechange', () => {
+                if (installing.state === 'installed') promptUpdate();
+              });
+            }
+          });
+        }
+        // 长期不关闭的 PWA 也能发现更新（每小时检查一次，失败静默）
+        if (reg && typeof reg.update === 'function') {
+          setInterval(() => { try { reg.update().catch(() => {}); } catch (_) {} }, 60 * 60 * 1000);
+        }
+      }).catch(() => {
+        // 注册失败不再吞掉：明确告诉用户离线不可用，在线功能不受影响（P1-9）
+        toast('离线功能未启用：Service Worker 注册失败，可继续在线使用');
+      });
     });
   }
   // 请求持久化存储：降低被浏览器/系统清理的概率

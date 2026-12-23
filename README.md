@@ -10,7 +10,7 @@ manifest、Service Worker、图标，以及 `index.html` 里的 7 行 head 声�
 ```
 index.html             ← 应用本体（= 单文件版 + PWA 注入）
 manifest.webmanifest   ← 应用名 / 图标 / 主题色 / 启动方式
-sw.js                  ← 离线缓存（导航网络优先，其余缓存优先）
+sw.js                  ← 离线缓存（导航/manifest 网络优先，静态资源 stale-while-revalidate）
 icon-180.png           ← iOS 桌面图标
 icon-192.png           ← Android / Chrome 必需
 icon-512.png           ← 启动画面 / 高清
@@ -58,15 +58,17 @@ localhost 被视为安全源，Service Worker 可以正常注册（`file://` 打
 
 ## 更新应用
 
-- 只改内容：直接覆盖 `index.html` 即可。导航请求走**网络优先**，下次打开就是新版，不会被旧缓存卡住。
-- 改了图标或 manifest：把 `sw.js` 里的 `CACHE = 'mytomato-r1'` 改成 `r2`，再刷新两次（第一次装新 SW，第二次生效）。
+- 只改内容：直接覆盖 `index.html` 即可。导航请求走**带超时（3 秒）的网络优先**：拿到新版会同时写入离线缓存；服务器报错、超时或断网时回退到缓存版，不会被错误页或旧缓存卡住。
+- 改了 manifest：manifest 同样走网络优先，下次打开即生效。改了图标：静态资源走 stale-while-revalidate，先用缓存、后台更新，下次打开是新版。
+- 改了 `sw.js` 本身：把 `CACHE = 'mytomato-r3'` 的版本号 +1（如改成 `r4`）再部署；页面检测到新版 Service Worker 时会提示刷新，计时中请等本轮结束再刷新。
+- Service Worker 注册失败时页面会提示“离线功能未启用”，在线使用不受影响。
 
 ## 已验证 / 未验证
 
 已在 **Chromium（localhost）** 上实测通过 28 项：
 
 - manifest / 4 个图标均 200，字段完整（name、start_url、scope、display=standalone、192+512+maskable）
-- Service Worker 注册 → activated → 接管页面；缓存键为 `mytomato-r1`，预缓存 7 个文件
+- Service Worker 注册 → activated → 接管页面；当时缓存键为 `mytomato-r1`（当前为 `mytomato-r3`），预缓存 7 个文件
 - **断网后刷新仍能打开**，任务列表、计时页正常渲染，localStorage 数据仍在
 - 新建任务、多行内容展开、计时走时均正常
 - 只有一个 `theme-color`（未重复注入），iOS 独立模式 meta 齐全
