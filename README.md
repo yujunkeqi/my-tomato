@@ -86,3 +86,13 @@ localhost 被视为安全源，Service Worker 可以正常注册（`file://` 打
 `MyTomato_PWA_扁平版/index.html` 是**部署上线**的版本。两者差异只有 head 里 7 行 PWA 声明 + 末尾 12 行 SW 注册代码 + 图标路径前缀。
 
 以后要改功能，建议改 PWA 版这份 → 再删掉那两段 PWA 代码导出一份单文件版，避免两份逻辑漂移。
+
+## 回归测试
+
+`tests/run-tests.js` 是无依赖的 Node 回归测试（提取 `index.html` 内嵌脚本，在 vm 中以 DOM/localStorage stub 运行，另含 Service Worker 逻辑测试）：
+
+```bash
+node tests/run-tests.js
+```
+
+推送到 GitHub 后，`.github/workflows/test.yml` 会在每次 push / PR 时自动运行同一套测试。

@@ -1,0 +1,1487 @@
+'use strict';
+/* My Tomato P0 + 计时/SW（P1-3~P1-6、P1-8/P1-9）+ 数据安全（P1-2、P1-11、P1-12）+ 功能小 bug（P2-2）+ 跨午夜分配（P1-7）+ 性能（P2-3）+ 可访问性/跨午夜刷新（P2-4）+ 数据安全细节（P2-5）修复回归测试：提取 index.html 内嵌脚本，在 Node vm 中以 DOM/localStorage stub 运行。
+   运行：node tests/run-tests.js */
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const htmlPath = path.join(__dirname, '..', 'index.html');
+const html = fs.readFileSync(htmlPath, 'utf8');
+const m = html.match(/<script>([\s\S]*)<\/script>/);
+if (!m) { console.error('未找到内嵌脚本'); process.exit(1); }
+const code = m[1];
+
+// 1) 语法检查
+new vm.Script(code, { filename: 'index-embedded.js' });
+console.log('PASS 语法检查（vm.Script 编译）');
+
+// ---- localStorage stub（支持 Object.keys 枚举）----
+function makeStorage() {
+  const store = new Map();
+  const target = {
+    getItem: k => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(String(k), String(v)); },
+    removeItem: k => { store.delete(k); },
+    _store: store,
+    _failNextSet: false,
+  };
+  return new Proxy(target, {
+    ownKeys: () => [...store.keys()],
+    getOwnPropertyDescriptor: (t, k) => store.has(k)
+      ? { enumerable: true, configurable: true, value: store.get(k) } : undefined,
+    get: (t, k) => (k in t ? t[k] : store.get(k)),
+  });
+}
+const localStorage = makeStorage();
+const origSet = localStorage.setItem;
+
+// ---- DOM stub ----
+function makeCtx() {
+  return new Proxy({}, {
+    get: (t, k) => {
+      if (k === 'measureText') return () => ({ width: 10 });
+      if (k === 'createLinearGradient' || k === 'createRadialGradient') return () => ({ addColorStop() {} });
+      if (k in t) return t[k];
+      return () => {};
+    },
+    set: (t, k, v) => { t[k] = v; return true; },
+  });
+}
+function makeEl() {
+  const classes = new Set();
+  const attrs = {};
+  const el = {
+    _attrs: attrs, _classes: classes,
+    style: new Proxy({}, {
+      get: (t, k) => (k in t ? t[k] : () => {}),
+      set: (t, k, v) => { t[k] = v; return true; },
+    }),
+    dataset: {}, value: '', textContent: '', innerHTML: '', title: '',
+    width: 300, height: 150, children: [], files: [],
+    classList: {
+      add: (...cs) => cs.forEach(c => classes.add(c)),
+      remove: (...cs) => cs.forEach(c => classes.delete(c)),
+      toggle: (c, force) => { const on = force === undefined ? !classes.has(c) : !!force;
+        if (on) classes.add(c); else classes.delete(c); return on; },
+      contains: c => classes.has(c),
+    },
+    addEventListener() {}, removeEventListener() {},
+    focus() { this._focused = true; if (this._doc) this._doc.activeElement = this; },
+    click() {}, blur() {},
+    setAttribute(k, v) { attrs[k] = String(v); },
+    getAttribute: k => (k in attrs ? attrs[k] : null),
+    hasAttribute: k => k in attrs,
+    removeAttribute(k) { delete attrs[k]; },
+    appendChild(c) { return c; }, remove() {}, closest: () => null,
+    querySelector: () => makeEl(), querySelectorAll: () => [],
+    getBoundingClientRect: () => ({ top: 0, left: 0, width: 100, height: 100 }),
+    getContext: () => makeCtx(), toDataURL: () => 'data:,',
+    scrollIntoView() {},
+  };
+  return el;
+}
+const results = [];
+function createSandbox(storage) {
+  const els = new Map();
+  const listeners = {};
+  const documentStub = {
+    getElementById: id => { if (!els.has(id)) { const e = makeEl(); e.id = id; e._doc = documentStub; els.set(id, e); } return els.get(id); },
+    querySelector: () => makeEl(),
+    querySelectorAll: () => [],
+    createElement: () => makeEl(),
+    addEventListener: (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); },
+    documentElement: makeEl(), body: makeEl(), activeElement: null,
+  };
+  const sandbox = {
+  console, localStorage: storage, sessionStorage: makeStorage(),
+  document: documentStub,
+  navigator: {},
+  location: { protocol: 'file:', reload() {} },
+  Image: class { constructor() { this.onload = null; this.onerror = null; } },
+  confirm: () => true, prompt: () => null,
+  setInterval: () => 0, clearInterval: () => {},
+  setTimeout, clearTimeout,
+  requestAnimationFrame: () => 0,
+  getComputedStyle: () => ({ getPropertyValue: () => '' }),
+  Blob: class {}, URL: { createObjectURL: () => 'blob:x', revokeObjectURL() {} },
+  __report: (name, ok, extra) => results.push({ name, ok, extra: extra || '' }),
+  __storage: storage,
+  __listeners: listeners,
+  };
+  sandbox.scrollTo = () => {};
+  sandbox.scrollY = 0;
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  sandbox.addEventListener = (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); };
+  vm.createContext(sandbox);
+  return sandbox;
+}
+const sandbox = createSandbox(localStorage);
+
+// ---- 追加的测试代码（与应用同一作用域，可访问 state / 校验 / 保存函数）----
+const tests = `
+;(function runTests() {
+  const ok = (name, cond, extra) => __report(name, !!cond, extra);
+  const clone = o => JSON.parse(JSON.stringify(o));
+
+  // ===== P0-1 sessionStartAt =====
+  // 开始专注写入数字毫秒后保存，重新校验必须通过（不再自锁）
+  state.timer = freshTimer(false);
+  state.timer.sessionStartAt = Date.now();
+  state.timer.running = true;
+  state.timer.startedAt = Date.now();
+  ok('P0-1 开始专注后 saveQuiet 成功', saveQuiet() === true);
+  const disk1 = JSON.parse(localStorage.getItem(KEY));
+  ok('P0-1 落盘 sessionStartAt 为数字', typeof disk1.timer.sessionStartAt === 'number');
+  ok('P0-1 落盘数据 validateRawState 通过', validateRawState(disk1).ok,
+     JSON.stringify(validateRawState(disk1).errors));
+  ok('P0-1 落盘数据 validateState(归一化) 通过', validateState(normalizeState(disk1)).ok);
+
+  // 旧 ISO 字符串数据：原始校验兼容、归一化统一为数字、再校验通过
+  const legacy = clone(disk1);
+  const isoMs = Date.now() - 60000;
+  legacy.timer.sessionStartAt = new Date(isoMs).toISOString();
+  ok('P0-1 旧 ISO 数据 validateRawState 兼容', validateRawState(legacy).ok,
+     JSON.stringify(validateRawState(legacy).errors));
+  const legacyNorm = normalizeState(clone(legacy));
+  ok('P0-1 旧 ISO 归一化为数字毫秒且时刻不变', legacyNorm.timer.sessionStartAt === isoMs);
+  ok('P0-1 旧 ISO 归一化后 validateState 通过', validateState(legacyNorm).ok);
+  ok('P0-1 旧 ISO 归一化后可再次落盘校验', validateRawState(legacyNorm).ok,
+     JSON.stringify(validateRawState(legacyNorm).errors));
+  // 非法 sessionStartAt 仍拒绝
+  const badTimer = clone(disk1); badTimer.timer.sessionStartAt = 'not-a-time';
+  ok('P0-1 非法 sessionStartAt 被拒绝', !validateRawState(badTimer).ok);
+  const badTimer2 = clone(disk1); badTimer2.timer.sessionStartAt = { evil: 1 };
+  ok('P0-1 对象型 sessionStartAt 被拒绝', !validateRawState(badTimer2).ok);
+
+  // ===== P0-2 导入 XSS / 颜色注入 =====
+  const base = () => {
+    const st = normalizeState(createDefaultState());
+    st.timer = freshTimer(false);
+    st.tasks = [{ id: 'task_1', name: '数学', content: '', subject: '', subjectId: '',
+      priority: '普通', due: '2026-12-31', estimate: 30, done: false, archived: false,
+      completed: null, created: '2026-12-23' }];
+    st.sessions = [{ id: 'ses_1', date: '2026-12-23', minutes: 25, mode: 'pomodoro',
+      taskId: 'task_1', subject: '', subjectId: '', taskName: '数学', isManual: false,
+      createdAt: new Date().toISOString(), scheduleId: '',
+      startedAt: new Date(Date.now() - 1500000).toISOString(), endedAt: new Date().toISOString() }];
+    return st;
+  };
+  ok('P0-2 合法备份通过原始校验', validateRawState(base()).ok,
+     JSON.stringify(validateRawState(base()).errors));
+
+  let evil = base(); evil.tasks[0].due = '<img src=x onerror=alert(1)>';
+  ok('P0-2 恶意 due 被拒绝', !validateRawState(evil).ok);
+  evil = base(); evil.tasks[0].due = '2026-02-30';
+  ok('P0-2 不存在日期 due 被拒绝', !validateRawState(evil).ok);
+  evil = base(); evil.tasks[0].due = '';
+  ok('P0-2 空 due 合法', validateRawState(evil).ok);
+
+  evil = base(); evil.subjects[0].id = '"><svg onload=alert(1)>';
+  ok('P0-2 恶意科目 id 被拒绝', !validateRawState(evil).ok);
+  evil = base(); evil.sessions[0].id = '"><svg onload=alert(1)>';
+  ok('P0-2 恶意记录 id 被拒绝', !validateRawState(evil).ok);
+  evil = base(); evil.tasks[0].id = '__proto__';
+  ok('P0-2 __proto__ 任务 id 被拒绝', !validateRawState(evil).ok);
+  evil = base(); evil.sessions[0].subjectId = '__proto__';
+  ok('P0-2 __proto__ subjectId 被拒绝', !validateRawState(evil).ok);
+  evil = base(); evil.tasks[0].id = '550e8400-e29b-41d4-a716-446655440000';
+  ok('P0-2 UUID 形式 id 合法', validateRawState(evil).ok,
+     JSON.stringify(validateRawState(evil).errors));
+
+  evil = base(); evil.subjects[0].color = 'red;position:fixed;inset:0;z-index:9999';
+  ok('P0-2 CSS 注入 color 被拒绝', !validateRawState(evil).ok);
+  evil = base(); evil.subjects[0].color = 'url(https://attacker.example/px)';
+  ok('P0-2 url() color 被拒绝', !validateRawState(evil).ok);
+  evil = base(); evil.subjects[0].color = '#ff6b8b';
+  ok('P0-2 小写 hex color 合法', validateRawState(evil).ok);
+  // 归一化层兜底：非法颜色回退默认色
+  const normEvil = normalizeState((() => { const e = base(); e.subjects[0].color = 'url(x)'; return e; })());
+  ok('P0-2 归一化非法颜色回退默认色', normEvil.subjects[0].color === '#94A3B8');
+
+  // 渲染层转义（即使数据绕过校验进内存，taskHTML 也不产生可执行标记）
+  const evilTask = { id: '"><svg onload=alert(1)>', name: '<b>x</b>', content: '<script>1</scr' + 'ipt>',
+    subject: '<i>s</i>', subjectId: '', priority: '普通', due: '<img src=x onerror=alert(1)>',
+    estimate: 30, done: false, archived: false };
+  const htmlOut = taskHTML(evilTask);
+  ok('P0-2 taskHTML 不含未转义 img/svg/script',
+     !htmlOut.includes('<img') && !htmlOut.includes('<svg') && !htmlOut.includes('<script>'),
+     htmlOut.slice(0, 200));
+  ok('P0-2 taskHTML due 已转义', htmlOut.includes('&lt;img'));
+
+  // ===== P0-3 多标签页覆盖 + 保存失败 =====
+  // 本页基线与磁盘一致时正常保存
+  state.tasks = [];
+  ok('P0-3 正常保存成功', saveQuiet() === true);
+  const diskBefore = localStorage.getItem(KEY);
+  // 模拟其他标签页写入（直接改磁盘，不经本页基线）
+  const other = JSON.parse(diskBefore);
+  other.tasks.push({ id: 'task_other', name: '其他标签页任务', content: '', subject: '', subjectId: '',
+    priority: '普通', due: '', estimate: 10, done: false, archived: false, completed: null, created: '2026-12-23' });
+  localStorage.setItem(KEY, JSON.stringify(other));
+  // 本页再保存：必须拒绝且不覆盖其他标签页数据
+  state.tasks.push({ id: 'task_mine', name: '本页任务', content: '', subject: '', subjectId: '',
+    priority: '普通', due: '', estimate: 10, done: false, archived: false, completed: null, created: '2026-12-23' });
+  ok('P0-3 冲突时 saveQuiet 返回 false', saveQuiet() === false);
+  ok('P0-3 冲突时 save 返回 false（调用方不会报成功）', save() === false);
+  const diskAfter = JSON.parse(localStorage.getItem(KEY));
+  ok('P0-3 其他标签页数据未被覆盖',
+     diskAfter.tasks.some(t => t.id === 'task_other') && !diskAfter.tasks.some(t => t.id === 'task_mine'));
+  // storage 事件监听已注册
+  ok('P0-3 已注册 storage 事件监听', (__listeners.storage || []).length >= 1);
+
+  // 刷新基线（模拟刷新页面后）可继续保存
+  refreshDiskBaseline();
+  ok('P0-3 基线刷新后保存恢复', saveQuiet() === true);
+
+  // 存在未完成导入事务标记时普通保存被拒绝
+  localStorage.setItem('myTomato_txn_state', JSON.stringify({
+    txnId: 'txn_test', phase: 'writing', prevHash: 'x', prevLen: 1, nextHash: 'y', nextLen: 2 }));
+  state.tasks.push({ id: 'task_txn', name: '事务期任务', content: '', subject: '', subjectId: '',
+    priority: '普通', due: '', estimate: 10, done: false, archived: false, completed: null, created: '2026-12-23' });
+  ok('P0-3 导入事务标记存在时保存被拒绝', saveQuiet() === false);
+  localStorage.removeItem('myTomato_txn_state');
+  ok('P0-3 事务标记清除后保存恢复', saveQuiet() === true);
+
+  // 保存抛错（配额）返回 false，不报成功
+  const realSet = localStorage.setItem;
+  localStorage.setItem = () => { throw new Error('QuotaExceededError'); };
+  state.tasks.push({ id: 'task_quota', name: '配额任务', content: '', subject: '', subjectId: '',
+    priority: '普通', due: '', estimate: 10, done: false, archived: false, completed: null, created: '2026-12-23' });
+  let quotaResult;
+  try { quotaResult = save(); } finally { localStorage.setItem = realSet; }
+  ok('P0-3 保存抛错时 save 返回 false', quotaResult === false);
+  ok('P0-3 保存抛错后磁盘未写入该任务',
+     !JSON.parse(localStorage.getItem(KEY)).tasks.some(t => t.id === 'task_quota'));
+  // 恢复后可保存（基线未被失败写入污染）
+  ok('P0-3 保存失败后重试成功', saveQuiet() === true);
+
+  // ===== 补充：v5 迁移（含旧 ISO sessionStartAt 与非 hex 颜色）=====
+  const v5 = base();
+  v5.schemaVersion = 5;
+  delete v5.schedules;
+  v5.sessions.forEach(r => { delete r.scheduleId; });
+  delete v5.timer.scheduleId;
+  v5.timer.sessionStartAt = new Date(Date.now() - 120000).toISOString();
+  v5.subjects[0].color = 'red';
+  try {
+    const migrated = migrateV5toV6(clone(v5));
+    ok('补充 v5 迁移 sessionStartAt 统一为数字', typeof migrated.timer.sessionStartAt === 'number');
+    ok('补充 v5 迁移颜色回退 hex', isHexColor(migrated.subjects[0].color));
+    let rawOk = true; try { assertRawCompliant(migrated, '迁移结果'); } catch (e) { rawOk = false; }
+    ok('补充 v5 迁移结果通过严格原始校验', rawOk);
+    ok('补充 v5 迁移比对无差异', compareMigration(v5, migrated).length === 0,
+       JSON.stringify(compareMigration(v5, migrated)));
+  } catch (e) {
+    ok('补充 v5 迁移不抛错', false, String(e && e.message || e));
+  }
+
+  // ===== 补充：导入事务提交后普通保存不误判冲突 =====
+  const importRes = commitStateTransaction(base(), {});
+  ok('补充 导入事务提交成功', !!(importRes && importRes.ok && importRes.state === 'committed'),
+     JSON.stringify(importRes));
+  ok('补充 导入后 saveQuiet 成功（基线已同步）', saveQuiet() === true);
+
+  // ===== 本批 A-D：计时正确性 =====
+  const notifyCalls = [];
+  window.Notification = class {
+    static permission = 'granted';
+    constructor(title, opts) { notifyCalls.push({ title, body: opts && opts.body, via: 'constructor' }); }
+  };
+  const resetTimerState = () => {
+    state.sessions = []; state.tasks = [];
+    state.settings.focus = 25; state.settings.brk = 5; state.settings.longBreak = 15; state.settings.longEvery = 4;
+    state.timer = freshTimer(false); mode = 'pomodoro';
+  };
+
+  // A：休息到期 tick 必须发通知（旧代码先退出休息再判断，通知不可达）
+  resetTimerState(); notifyCalls.length = 0;
+  state.timer.phase = 'break'; state.timer.running = true;
+  state.timer.remaining = 300; state.timer.planned = 300;
+  state.timer.startedAt = Date.now() - 301000;
+  tick();
+  ok('A 休息到期后回到专注空闲', state.timer.phase === 'focus' && !state.timer.running);
+  ok('A 休息结束通知已发出', notifyCalls.some(c => /休息结束/.test(c.body || '')),
+     JSON.stringify(notifyCalls));
+  // 回前台校准监听已注册
+  ok('A 已注册 visibilitychange 校准', (__listeners.visibilitychange || []).length >= 1);
+  ok('A 已注册 pageshow 校准', (__listeners.pageshow || []).length >= 1);
+  ok('A 已注册 focus 校准', (__listeners.focus || []).length >= 1);
+  // visibilitychange 触发即结算到期休息
+  resetTimerState(); notifyCalls.length = 0;
+  document.hidden = false;
+  state.timer.phase = 'longBreak'; state.timer.running = true;
+  state.timer.remaining = 900; state.timer.planned = 900;
+  state.timer.startedAt = Date.now() - 901000;
+  (__listeners.visibilitychange || []).forEach(fn => fn());
+  ok('A 回前台立即结算到期长休息', state.timer.phase === 'focus' && !state.timer.running);
+  ok('A 回前台结算也发通知', notifyCalls.some(c => /休息结束/.test(c.body || '')));
+  // 专注到期通知文案与自动休息一致
+  resetTimerState(); notifyCalls.length = 0;
+  state.timer.running = true; state.timer.remaining = 60; state.timer.planned = 1500;
+  state.timer.startedAt = Date.now() - 61000; state.timer.sessionStartAt = Date.now() - 1500000;
+  tick();
+  ok('A 专注到期自动进入休息', state.timer.phase === 'break' && state.timer.running);
+  ok('A 专注完成通知已发出', notifyCalls.some(c => /自动进入休息/.test(c.body || '')),
+     JSON.stringify(notifyCalls));
+  // 通知构造器抛错不中断 tick
+  resetTimerState();
+  window.Notification = class { static permission = 'granted'; constructor() { throw new Error('mobile ctor'); } };
+  state.timer.phase = 'break'; state.timer.running = true;
+  state.timer.remaining = 300; state.timer.planned = 300;
+  state.timer.startedAt = Date.now() - 301000;
+  let tickThrew = false;
+  try { tick(); } catch (_) { tickThrew = true; }
+  ok('A 通知抛错不中断 tick', !tickThrew && state.timer.phase === 'focus');
+  // 优先 SW showNotification（异步断言在 Node 侧完成）
+  window.__swNotifyCalls = [];
+  window.Notification = class {
+    static permission = 'granted';
+    constructor() { throw new Error('不应走构造器'); }
+  };
+  navigator.serviceWorker = {
+    getRegistration: () => Promise.resolve({
+      showNotification: (title, opts) => {
+        window.__swNotifyCalls.push({ title, body: opts && opts.body });
+        return Promise.resolve();
+      },
+    }),
+  };
+  notifyTimer('休息结束，可以开始下一轮专注了！');
+  window.__notifyPromise = new Promise(r => setTimeout(r, 20));
+  // 恢复构造器 stub 供后续同步断言
+  window.Notification = class {
+    static permission = 'granted';
+    constructor(title, opts) { notifyCalls.push({ title, body: opts && opts.body, via: 'constructor' }); }
+  };
+  delete navigator.serviceWorker;
+
+  // B：到期瞬间点暂停 -> 结算整轮，不存 remaining=0 暂停态
+  resetTimerState();
+  state.timer.running = true; state.timer.remaining = 60; state.timer.planned = 1500;
+  state.timer.startedAt = Date.now() - 61000; state.timer.sessionStartAt = Date.now() - 1500000;
+  startPause();
+  ok('B 到期瞬间暂停改为结算', state.sessions.length === 1 && state.sessions[0].minutes === 25);
+  ok('B 结算后进入休息而非暂停态', state.timer.phase === 'break' && state.timer.running);
+  // 已暂停在 0 秒点继续 -> 结算，不重置为完整时长
+  resetTimerState();
+  state.timer.running = false; state.timer.remaining = 0; state.timer.planned = 1500;
+  state.timer.elapsed = 0; state.timer.sessionStartAt = Date.now() - 1500000;
+  startPause();
+  ok('B 暂停在0秒继续改为结算', state.sessions.length === 1 && state.sessions[0].minutes === 25);
+  ok('B 结算后不重置为新一轮专注', state.timer.phase === 'break');
+  // 休息暂停在 0 秒点继续 -> 退出休息
+  resetTimerState();
+  state.timer.phase = 'break'; state.timer.running = false;
+  state.timer.remaining = 0; state.timer.planned = 300;
+  startPause();
+  ok('B 休息暂停在0秒继续退出休息', state.timer.phase === 'focus' && !state.timer.running);
+
+  // C：暂停中改时长不丢进度，新时长下一轮生效
+  resetTimerState();
+  state.timer.running = false; state.timer.remaining = 300; state.timer.planned = 1500;
+  state.timer.elapsed = 0; state.timer.sessionStartAt = Date.now() - 1200000;
+  updateTimerSetting('focusMins', 45);
+  ok('C 暂停改专注时长保留 remaining/planned',
+     state.timer.remaining === 300 && state.timer.planned === 1500);
+  ok('C 新专注时长已存入设置', state.settings.focus === 45);
+  // 未开始时改时长立即应用到当前计时器
+  resetTimerState();
+  updateTimerSetting('focusMins', 30);
+  ok('C 未开始改时长立即生效', state.timer.remaining === 1800 && state.timer.planned === 1800);
+  // 暂停的休息改休息时长不丢进度
+  resetTimerState();
+  state.timer.phase = 'break'; state.timer.running = false;
+  state.timer.remaining = 60; state.timer.planned = 300; state.timer.sessionStartAt = null;
+  updateTimerSetting('breakMins', 10);
+  ok('C 暂停改休息时长保留 remaining/planned',
+     state.timer.remaining === 60 && state.timer.planned === 300 && state.settings.brk === 10);
+
+  // D：恢复结算保留模式 + 番茄周期计数
+  resetTimerState();
+  mode = 'pomodoro'; // 模拟刚加载时全局 mode 还是默认值
+  state.timer.mode = 'countdown'; state.timer.pomodoroCount = 2;
+  state.timer.running = true; state.timer.remaining = 60; state.timer.planned = 1500;
+  state.timer.startedAt = Date.now() - 3600000; state.timer.sessionStartAt = Date.now() - 5040000;
+  ok('D 倒计时恢复结算触发', recoverStaleTimer() === true);
+  ok('D 恢复后仍是倒计时模式', state.timer.mode === 'countdown');
+  ok('D 倒计时不计番茄周期', state.timer.pomodoroCount === 2);
+  ok('D 倒计时记录模式正确', state.sessions.length === 1 && state.sessions[0].mode === 'countdown');
+  resetTimerState();
+  state.timer.mode = 'pomodoro'; state.timer.pomodoroCount = 2;
+  state.timer.running = true; state.timer.remaining = 60; state.timer.planned = 1500;
+  state.timer.startedAt = Date.now() - 3600000; state.timer.sessionStartAt = Date.now() - 5040000;
+  ok('D 番茄恢复结算触发', recoverStaleTimer() === true);
+  ok('D 恢复结算番茄周期 +1', state.timer.pomodoroCount === 3);
+  ok('D 恢复结算不自动启动休息', state.timer.phase === 'focus' && !state.timer.running);
+
+  // ===== 第三批 P1-2：__proto__ 等科目名统计聚合 =====
+  const protoSegs = [
+    { minutes: 30, session: { subjectId: '', subject: '__proto__' } },
+    { minutes: 20, session: { subjectId: '', subject: 'constructor' } },
+    { minutes: 10, session: { subjectId: '', subject: 'toString' } },
+    { minutes: 5, session: { subjectId: '', subject: '__proto__' } },
+  ];
+  const protoEntries = aggregateSubjectMinutes(protoSegs);
+  ok('P1-2 __proto__ 科目统计正常聚合',
+     protoEntries.some(e => e.name === '__proto__' && e.minutes === 35), JSON.stringify(protoEntries));
+  ok('P1-2 constructor/toString 科目统计不消失',
+     protoEntries.some(e => e.name === 'constructor' && e.minutes === 20)
+     && protoEntries.some(e => e.name === 'toString' && e.minutes === 10));
+  ok('P1-2 聚合不污染 Object.prototype', ({}).minutes === undefined && Object.prototype.minutes === undefined);
+
+  // ===== 第三批 P1-11：导入校验上限 =====
+  const todayStr = localDateStr(new Date());
+  const freshSession = (patch) => {
+    const st = base();
+    st.sessions[0].date = todayStr;
+    st.sessions[0].startedAt = new Date(Date.now() - 25 * 60000).toISOString();
+    st.sessions[0].endedAt = new Date().toISOString();
+    st.sessions[0].createdAt = new Date().toISOString();
+    Object.assign(st.sessions[0], patch || {});
+    return st;
+  };
+  ok('P1-11 合法记录仍通过', validateRawState(freshSession()).ok,
+     JSON.stringify(validateRawState(freshSession()).errors));
+  ok('P1-11 minutes 极端值被拒绝', !validateRawState(freshSession({ minutes: 1e12 })).ok);
+  ok('P1-11 跨度极端值被拒绝', !validateRawState(freshSession({
+    date: '0001-01-01', startedAt: '0001-01-01T00:00:00.000Z', endedAt: '9999-12-31T00:00:00.000Z',
+  })).ok);
+  ok('P1-11 minutes 与区间严重不一致被拒绝', !validateRawState(freshSession({ minutes: 10000 })).ok);
+  ok('P1-11 补录 minutes<=1440 偏差容忍', validateRawState(freshSession({ minutes: 1440, isManual: true })).ok,
+     JSON.stringify(validateRawState(freshSession({ minutes: 1440, isManual: true })).errors));
+  ok('P1-11 date 与起止不一致被拒绝', !validateRawState(freshSession({ date: '2020-01-01' })).ok);
+  ok('P1-11 极端跨度分段不逐日展开',
+     splitSessionByDay({ minutes: 25, date: todayStr,
+       startedAt: '0001-01-01T00:00:00.000Z', endedAt: '9999-12-31T00:00:00.000Z' }).length === 1);
+
+  let badSet = base(); badSet.settings.focus = '25';
+  ok('P1-11 settings 数字字段类型错误被拒绝', !validateRawState(badSet).ok);
+  badSet = base(); badSet.settings = 'evil';
+  ok('P1-11 settings 非对象被拒绝', !validateRawState(badSet).ok);
+  badSet = base(); badSet.settings.dailyGoal = 100; // 旧界面曾可保存越界值：不进保护态，归一化钳制
+  ok('P1-11 settings 越界旧值不误杀', validateRawState(badSet).ok
+     && normalizeState(clone(badSet)).settings.dailyGoal === 24);
+  badSet = base(); badSet.settings.theme = '__proto__'; badSet.settings.bg = '__proto__'; badSet.settings.color = 'red';
+  const normSet = normalizeState(clone(badSet));
+  ok('P1-11 settings 非法 theme/bg/color 归一化回退',
+     normSet.settings.theme === 'library' && normSet.settings.bg === 'solid' && isHexColor(normSet.settings.color));
+
+  const manyTasks = base();
+  manyTasks.tasks = Array.from({ length: DATA_LIMITS.tasks + 1 }, (_, i) => ({
+    id: 'task_' + i, name: 't', content: '', subject: '', subjectId: '', priority: '普通',
+    due: '', estimate: 1, done: false, archived: false, completed: null, created: todayStr }));
+  ok('P1-11 集合数量超上限被拒绝',
+     validateRawState(manyTasks).errors.some(e => e.includes('上限')));
+  const longContent = base(); longContent.tasks[0].content = 'x'.repeat(50001);
+  ok('P1-11 超长文本字段被拒绝', !validateRawState(longContent).ok);
+
+  // 未知字段白名单剥离（含顶层 __proto__）
+  const withUnknown = base();
+  withUnknown.evilField = 'x'; withUnknown.tasks[0].evilField = 'x';
+  withUnknown.sessions[0].evilField = 'x'; withUnknown.settings.evilField = 'x';
+  withUnknown.subjects[0].evilField = 'x'; withUnknown.timer.evilField = 'x';
+  const stripped = normalizeState(clone(withUnknown));
+  ok('P1-11 未知字段被剥离', !JSON.stringify(stripped).includes('evilField'));
+  const protoTop = JSON.parse(JSON.stringify(base()).slice(0, -1) + ',"__proto__":{"polluted":1}}');
+  const strippedProto = normalizeState(protoTop);
+  ok('P1-11 顶层 __proto__ 被剥离且不污染',
+     !Object.prototype.hasOwnProperty.call(strippedProto, '__proto__') && ({}).polluted === undefined);
+  // v5 含未知字段仍可迁移且比对无差异
+  const v5u = base(); v5u.schemaVersion = 5; delete v5u.schedules;
+  v5u.sessions.forEach(r => { delete r.scheduleId; r.date = todayStr;
+    r.startedAt = new Date(Date.now() - 25 * 60000).toISOString(); r.endedAt = new Date().toISOString(); });
+  delete v5u.timer.scheduleId;
+  v5u.evilField = 'x'; v5u.tasks[0].evilField = 'x';
+  try {
+    const migU = migrateV5toV6(clone(v5u));
+    ok('P1-11 v5 未知字段迁移不误杀', compareMigration(v5u, migU).length === 0
+       && validateRawState(migU).ok, JSON.stringify(compareMigration(v5u, migU)));
+  } catch (e) { ok('P1-11 v5 未知字段迁移不误杀', false, String(e && e.message || e)); }
+
+
+  // ===== 第四批 P2-2：功能小 bug =====
+  // 1 月历跳月：1/31 下月到 2 月、3/31 上月到 2 月、跨年
+  ok('P2-2 1月31日下月到2月', (() => { const d = shiftMonthFirst(new Date(2026, 0, 31), 1);
+    return d.getFullYear() === 2026 && d.getMonth() === 1 && d.getDate() === 1; })());
+  ok('P2-2 3月31日上月到2月', shiftMonthFirst(new Date(2026, 2, 31), -1).getMonth() === 1);
+  ok('P2-2 12月下月跨年', (() => { const d = shiftMonthFirst(new Date(2026, 11, 15), 1);
+    return d.getFullYear() === 2027 && d.getMonth() === 0; })());
+
+  // 2 归档任务勾选：数据层拒绝且不改状态，渲染禁用
+  const archTask = { id: 'task_arch', name: '归档', content: '', subject: '', subjectId: '',
+    priority: '普通', due: '', estimate: 30, done: false, archived: true, completed: null, created: todayStr };
+  state.tasks = [archTask];
+  const archRes = toggleTaskDone('task_arch');
+  ok('P2-2 归档任务勾选被拒绝', !archRes.ok && archTask.done === false && archTask.completed === null);
+  ok('P2-2 归档任务勾选按钮禁用', taskHTML(archTask).includes('disabled'));
+  archTask.archived = false;
+  ok('P2-2 取消归档后可勾选', toggleTaskDone('task_arch').ok && archTask.done === true);
+  toggleTaskDone('task_arch');
+
+  // 3 补录时长校验：可小于跨度（休息），不可超过跨度/上限
+  ok('P2-2 补录时长等于跨度合法', recordMinutesError(25, 25) === '');
+  ok('P2-2 补录时长小于跨度合法', recordMinutesError(20, 25) === '');
+  ok('P2-2 补录时长超过跨度被拒绝', recordMinutesError(1440, 25) !== '');
+  ok('P2-2 补录时长 0/超上限被拒绝', recordMinutesError(0, 25) !== '' && recordMinutesError(1441, 1440) !== '');
+
+  // 4 关联计划记录改日期自动解绑并重算；同日/未改日期不解绑
+  const planTask = { id: 'task_plan', name: '计划任务', content: '', subject: '', subjectId: '',
+    priority: '普通', due: '', estimate: 30, done: false, archived: false, completed: null, created: todayStr };
+  state.tasks = [planTask];
+  state.schedules = [];
+  const schRes = createSchedule({ taskId: 'task_plan', date: todayStr, mode: 'flexible', plannedMinutes: 25 });
+  const sch = schRes.schedule;
+  const linkedRec = { id: 'ses_linked', date: todayStr, minutes: 25, mode: 'pomodoro', taskId: 'task_plan',
+    subject: '', subjectId: '', taskName: '计划任务', isManual: false, scheduleId: sch.id,
+    startedAt: new Date().toISOString(), endedAt: new Date().toISOString(), createdAt: new Date().toISOString() };
+  state.sessions = [linkedRec];
+  ok('P2-2 解绑前计划进度计入', scheduleProgress(sch.id) === 25);
+  ok('P2-2 同日编辑不解绑', detachScheduleIfDateMoved(linkedRec, todayStr, todayStr) === false
+     && linkedRec.scheduleId === sch.id);
+  const nextWeek = dateMinus(todayStr, -7);
+  ok('P2-2 改到计划日期外自动解绑', detachScheduleIfDateMoved(linkedRec, nextWeek, todayStr) === true
+     && linkedRec.scheduleId === '' && scheduleProgress(sch.id) === 0);
+
+  // 5 数值钳制：预计 0 保留、负数归 0、超上限截断、非法归 0
+  ok('P2-2 预计时长 0 保留', clampEstimate(0) === 0 && clampEstimate('0') === 0);
+  ok('P2-2 预计时长负数/超限/非法钳制',
+     clampEstimate(-5) === 0 && clampEstimate(999999) === 100000 && clampEstimate('abc') === 0);
+
+  // 6 排序与今日待办：逾期优先、组内优先级、无截止紧急排在普通未来前、已完成沉底
+  const mkTask = (id, due, priority, done) => ({ id, name: id, content: '', subject: '', subjectId: '',
+    priority, due, estimate: 30, done: !!done, archived: false, completed: null, created: '2026-01-01' });
+  const sortInput = [
+    mkTask('future-normal', '2026-12-30', '普通'), mkTask('today-normal', '2026-12-23', '普通'),
+    mkTask('overdue-normal', '2026-12-20', '普通'), mkTask('nodue-urgent', '', '紧急'),
+    mkTask('today-urgent', '2026-12-23', '紧急'), mkTask('done-overdue', '2026-12-01', '紧急', true),
+    mkTask('overdue-urgent', '2026-12-21', '紧急'),
+  ];
+  const sortedIds = [...sortInput].sort((a, b) => compareTasks(a, b, '2026-12-23')).map(t => t.id);
+  ok('P2-2 排序逾期/今日/优先级/完成沉底',
+     JSON.stringify(sortedIds) === JSON.stringify(['overdue-urgent', 'overdue-normal', 'today-urgent',
+       'today-normal', 'nodue-urgent', 'future-normal', 'done-overdue']), sortedIds.join(','));
+  state.tasks = sortInput.map(t => ({ ...t, due: t.due === '2026-12-23' ? todayStr
+    : (t.due && t.due < '2026-12-23' ? dateMinus(todayStr, 1) : dateMinus(todayStr, -7)) }));
+  renderHome();
+  const homeHtml = document.getElementById('homeTasks').innerHTML;
+  ok('P2-2 今日待办只含逾期与今日到期',
+     homeHtml.includes('overdue-urgent') && homeHtml.includes('today-normal')
+     && !homeHtml.includes('future-normal') && !homeHtml.includes('nodue-urgent'));
+
+  // 7 自定义范围反序交换
+  const rangeSwap = normalizeCustomRange('2026-12-23', '2026-12-01');
+  ok('P2-2 自定义范围反序自动交换', rangeSwap.swapped && rangeSwap.start === '2026-12-01' && rangeSwap.end === '2026-12-23');
+  ok('P2-2 自定义范围正序不交换', !normalizeCustomRange('2026-12-01', '2026-12-23').swapped);
+
+  // 10 PNG 长科目名截断（measureText 按字符宽 stub）
+  const fakeCtx = { measureText: t => ({ width: String(t).length * 10 }) };
+  ok('P2-2 PNG 长科目名截断', truncateCanvasText(fakeCtx, '高等数学强化冲刺班', 50) === '高等数学…');
+  ok('P2-2 PNG 短科目名不截断', truncateCanvasText(fakeCtx, '政治', 50) === '政治');
+
+
+  // ===== 第五批 P1-7：跨午夜实际分配与次数口径 =====
+  {
+    const d1 = '2026-12-23', d2 = '2026-12-24', d3 = '2026-12-25';
+    const at = (day, h, mi) => new Date(day + 'T00:00:00').getTime() + (h * 60 + mi) * 60000;
+    // 23:50 开始、23:55 暂停、次日 00:10 恢复、00:30 完成：实际 5 / 20
+    state.sessions = [];
+    state.timer = freshTimer(false);
+    Object.assign(state.timer, { mode: 'pomodoro', phase: 'focus', running: true,
+      sessionStartAt: at(d1, 23, 50), startedAt: at(d1, 23, 50),
+      remaining: 1500, planned: 1500, elapsed: 0, daySeconds: {} });
+    accumulateRunSegment(state.timer, at(d1, 23, 55)); // 暂停累计第一段
+    state.timer.running = true;
+    state.timer.startedAt = at(d2, 0, 10);
+    state.timer.remaining = 1200;
+    refreshDiskBaseline();
+    finishTimer(false, { endAtMs: at(d2, 0, 30), secs: 1500, recovered: true });
+    const rec = state.sessions[state.sessions.length - 1];
+    ok('P1-7 结算写入 daySeconds 实际分配', rec && rec.daySeconds
+       && rec.daySeconds[d1] === 300 && rec.daySeconds[d2] === 1200,
+       JSON.stringify(rec && rec.daySeconds));
+    const segs = splitSessionByDay(rec);
+    ok('P1-7 跨午夜精确分配 5/20', segs.length === 2
+       && segs[0].date === d1 && segs[0].minutes === 5
+       && segs[1].date === d2 && segs[1].minutes === 20, JSON.stringify(segs));
+    ok('P1-7 含 daySeconds 记录通过原始校验', validateRawState((() => {
+      const st = base(); st.sessions = [clone(rec)]; return st; })()).ok);
+
+    // 暂停跨整天：中间日无分段、0 分钟；多次暂停累计；恰好午夜结束不产生次日分段
+    const map = {};
+    addRunSegment(map, at(d1, 23, 50), at(d1, 23, 55));
+    addRunSegment(map, at(d3, 0, 10), at(d3, 0, 30));
+    const crossDay = { ...clone(rec), date: d3, daySeconds: map,
+      startedAt: new Date(at(d1, 23, 50)).toISOString(),
+      endedAt: new Date(at(d3, 0, 30)).toISOString() };
+    ok('P1-7 暂停跨整天中间日 0 分钟', sessionMinutesOnDate(crossDay, d2) === 0
+       && splitSessionByDay(crossDay).every(seg => seg.date !== d2));
+    const midMap = {};
+    addRunSegment(midMap, at(d1, 23, 50), at(d2, 0, 0));
+    ok('P1-7 恰好午夜结束只记前日', midMap[d1] === 600 && !(d2 in midMap));
+
+    // 旧记录无 daySeconds：保持墙钟比例回退（40 分钟跨度记 25 分钟 ≈ 6/19）
+    const legacyRec = { ...clone(rec) }; delete legacyRec.daySeconds;
+    const legacySegs = splitSessionByDay(legacyRec);
+    ok('P1-7 旧记录比例回退不变', legacySegs.length === 2
+       && legacySegs[0].minutes === 6 && legacySegs[1].minutes === 19,
+       JSON.stringify(legacySegs));
+
+    // 导入校验：合法通过，非法日期/__proto__/负数/总和不一致拒绝
+    let imp = base(); imp.sessions[0].daySeconds = { '2026-12-23': 1500 };
+    ok('P1-7 导入合法 daySeconds 通过', validateRawState(imp).ok,
+       JSON.stringify(validateRawState(imp).errors));
+    imp = base(); imp.sessions[0].daySeconds = JSON.parse('{"__proto__":1500}');
+    ok('P1-7 导入 __proto__ 键被拒绝', !validateRawState(imp).ok);
+    imp = base(); imp.sessions[0].daySeconds = { '2026-02-30': 1500 };
+    ok('P1-7 导入非法日期键被拒绝', !validateRawState(imp).ok);
+    imp = base(); imp.sessions[0].daySeconds = { '2026-12-23': -5, '2026-12-24': 1505 };
+    ok('P1-7 导入负秒数被拒绝', !validateRawState(imp).ok);
+    imp = base(); imp.sessions[0].daySeconds = { '2026-12-23': 600 };
+    ok('P1-7 导入总和与 minutes 不一致被拒绝', !validateRawState(imp).ok);
+    imp = base(); imp.timer.daySeconds = { 'bad': 10 };
+    ok('P1-7 timer 非法 daySeconds 被拒绝', !validateRawState(imp).ok);
+    imp = base(); imp.timer.daySeconds = null;
+    ok('P1-7 timer daySeconds null（旧轮次未知）合法', validateRawState(imp).ok);
+
+    // 补录/编辑：时长=跨度精确重算，小于跨度清除不留矛盾分段
+    const manualExact = manualDaySeconds(at(d1, 23, 50), at(d2, 0, 15), 25);
+    ok('P1-7 补录跨午夜精确拆分', manualExact && manualExact[d1] === 600 && manualExact[d2] === 900);
+    ok('P1-7 补录时长小于跨度不写分配', manualDaySeconds(at(d1, 23, 50), at(d2, 0, 15), 20) === undefined);
+    // 编辑日期用过去两天：未来补录已被 P2-5 拦截，不能再用今天深夜的未来时刻
+    const e1 = dateMinus(today(), 2), e2 = dateMinus(today(), 1);
+    const editRec = { id: 'ses_edit', date: e2, minutes: 25, mode: 'pomodoro', taskId: '',
+      subject: '', subjectId: '', taskName: '自由专注', isManual: false,
+      createdAt: new Date().toISOString(), scheduleId: '',
+      startedAt: new Date(at(e1, 23, 50)).toISOString(),
+      endedAt: new Date(at(e2, 0, 15)).toISOString(),
+      daySeconds: { [e1]: 300, [e2]: 1200 } };
+    state.sessions = [editRec];
+    document.getElementById('recEditId').value = 'ses_edit';
+    document.getElementById('recDate').value = e1;
+    document.getElementById('recStartTime').value = '23:50';
+    document.getElementById('recEndTime').value = '00:30';
+    document.getElementById('recMinutes').value = '20'; // 小于 40 分钟跨度
+    document.getElementById('recMode').value = 'pomodoro';
+    document.getElementById('recSubject').value = '';
+    document.getElementById('recTaskName').value = '自由专注';
+    refreshDiskBaseline();
+    document.getElementById('recordForm').onsubmit({ preventDefault() {} });
+    ok('P1-7 编辑改时长后清除矛盾 daySeconds', editRec.minutes === 20 && !('daySeconds' in editRec),
+       JSON.stringify(editRec.daySeconds));
+
+    // 次数口径三处一致：跨午夜番茄在触及的两天各计 1 次（首页/计时页/统计共用 helper）
+    const yest = dateMinus(today(), 1);
+    state.sessions = [{ id: 'ses_cross', date: today(), minutes: 25, mode: 'pomodoro',
+      taskId: '', subject: '', subjectId: '', taskName: '自由专注', isManual: false,
+      createdAt: new Date().toISOString(), scheduleId: '',
+      startedAt: new Date(at(yest, 23, 50)).toISOString(),
+      endedAt: new Date(at(today(), 0, 30)).toISOString(),
+      daySeconds: { [yest]: 300, [today()]: 1200 } }];
+    ok('P1-7 番茄次数触及日口径', pomodoroCountInRange(yest, yest) === 1
+       && pomodoroCountInRange(today(), today()) === 1
+       && pomodoroCountInRange(yest, today()) === 1);
+    renderHome();
+    ok('P1-7 首页今日番茄含跨午夜记录',
+       document.getElementById('homeMetrics').innerHTML.includes('1 个'));
+    renderTimer();
+    ok('P1-7 计时页今日番茄与首页一致',
+       document.getElementById('timerToday').textContent === '1 个番茄');
+    ok('P1-7 统计周报使用同一计数 helper',
+       pomodoroCountInRange(weekStart(today()), weekEnd(today())) >= 1);
+  }
+
+  // ===== 第三批 P1-12：备份占用 / 删除 / 全部清空 =====
+  localStorage.setItem(PRE_IMPORT_BACKUP_KEY, 'abc');
+  localStorage.setItem(IMPORT_SOURCE_BACKUP_KEY, 'abcd');
+  localStorage.setItem(MIGRATE_BACKUP_PREFIX + '20260101-000000000', 'xy');
+  localStorage.setItem(RESCUE_KEY_PREFIX + '1', 'z');
+  localStorage.setItem(TXN_STATE_KEY, '{}');
+  localStorage.setItem('other_app_key', 'keep');
+  const entries = listBackupEntries();
+  ok('P1-12 备份列表含五类备份', entries.length === 5, JSON.stringify(entries));
+  ok('P1-12 备份占用字符数正确',
+     entries.find(e => e.key === IMPORT_SOURCE_BACKUP_KEY).chars === 4);
+  ok('P1-12 占用格式化', formatStorageSize(512) === '1.0 KB');
+  ok('P1-12 删除单份备份', deleteBackupKey(IMPORT_SOURCE_BACKUP_KEY) === true
+     && localStorage.getItem(IMPORT_SOURCE_BACKUP_KEY) === null);
+  ok('P1-12 主数据不能经备份删除入口删除', deleteBackupKey(KEY) === false);
+  ok('P1-12 非备份键不能删除', deleteBackupKey('other_app_key') === false
+     && localStorage.getItem('other_app_key') === 'keep');
+  renderBackupList();
+  // P2-5 起事务开始拒绝既有标记：后续导入测试前先清掉这条模拟标记
+  localStorage.removeItem(TXN_STATE_KEY);
+  ok('P1-12 备份列表渲染含删除按钮',
+     document.getElementById('backupList').innerHTML.includes('data-del-backup'));
+
+  // 导入源备份大小上限：超限不另存，小文件正常存
+  const bigSrc = commitStateTransaction(base(), { sourceText: 'x'.repeat(IMPORT_SOURCE_BACKUP_MAX_CHARS + 1) });
+  ok('P1-12 超大导入源不另存备份', !!(bigSrc && bigSrc.ok)
+     && localStorage.getItem(IMPORT_SOURCE_BACKUP_KEY) === null);
+  const smallSrc = commitStateTransaction(base(), { sourceText: '{"small":true}' });
+  ok('P1-12 小导入源正常备份', !!(smallSrc && smallSrc.ok)
+     && localStorage.getItem(IMPORT_SOURCE_BACKUP_KEY) === '{"small":true}');
+
+  // ===== P2-4 可访问性与跨午夜刷新 =====
+  {
+    ok('P2-4 toast 重要消息 assertive', toastLiveLevel('保存失败，请重试') === 'assertive'
+      && toastLiveLevel('检测到其他标签页修改了数据；本页保存已暂停') === 'assertive');
+    ok('P2-4 toast 普通消息 polite', toastLiveLevel('任务已保存') === 'polite');
+
+    // 弹窗：打开移焦、Tab 陷阱、Esc 关闭、焦点恢复
+    const trigger = document.createElement('button'); trigger._doc = document;
+    const modal = document.getElementById('recordModal');
+    const mBtn1 = document.createElement('button'); mBtn1._doc = document; mBtn1.style = {};
+    const mBtn2 = document.createElement('button'); mBtn2._doc = document; mBtn2.style = {};
+    const recSubjectEl = document.getElementById('recSubject'); recSubjectEl.style = {};
+    modal.querySelectorAll = () => [recSubjectEl, mBtn1, mBtn2];
+    document.activeElement = trigger;
+    openModal('recordModal', 'recSubject');
+    ok('P2-4 弹窗打开加 open 且焦点移入首字段',
+      modal.classList.contains('open') && document.activeElement === recSubjectEl);
+    const kd = __listeners.keydown[__listeners.keydown.length - 1];
+    document.activeElement = mBtn2;
+    let prevented = false;
+    kd({ key: 'Tab', shiftKey: false, preventDefault: () => { prevented = true; } });
+    ok('P2-4 Tab 在末尾陷阱回首个', prevented && document.activeElement === recSubjectEl);
+    kd({ key: 'Tab', shiftKey: true, preventDefault: () => {} });
+    ok('P2-4 Shift+Tab 在首个陷阱到末尾', document.activeElement === mBtn2);
+    kd({ key: 'Escape', preventDefault: () => {} });
+    ok('P2-4 Esc 关闭弹窗且焦点恢复触发元素',
+      !modal.classList.contains('open') && document.activeElement === trigger);
+
+    // 切换按钮 aria-pressed 同步
+    const origQSA = document.querySelectorAll;
+    const mkBtn = (key, val) => { const b = document.createElement('button');
+      b.dataset = { [key]: val }; return b; };
+    const modeBtns = [mkBtn('mode', 'pomodoro'), mkBtn('mode', 'countdown')];
+    document.querySelectorAll = sel => (sel === '[data-mode]' ? modeBtns : []);
+    syncPressedButtons('[data-mode]', 'mode', 'countdown');
+    ok('P2-4 模式按钮 aria-pressed 与 active 同步',
+      modeBtns[0].getAttribute('aria-pressed') === 'false' && !modeBtns[0].classList.contains('active')
+      && modeBtns[1].getAttribute('aria-pressed') === 'true' && modeBtns[1].classList.contains('active'));
+
+    // 导航 aria-current 同步
+    const navBtns = [mkBtn('page', 'home'), mkBtn('page', 'stats')];
+    document.querySelectorAll = sel => (sel === '[data-page]' ? navBtns : []);
+    const savedPage2 = currentPage;
+    showPage('stats');
+    ok('P2-4 导航 aria-current 只在当前页',
+      navBtns[0].getAttribute('aria-current') === null
+      && navBtns[1].getAttribute('aria-current') === 'page'
+      && navBtns[1].classList.contains('active'));
+    document.querySelectorAll = origQSA;
+    currentPage = savedPage2;
+
+    // 按钮 aria-label 带名称上下文且转义
+    const evilTask = { id: 'task_a11y', name: '高数<刷题>', content: '内容', subject: '高等数学',
+      subjectId: 'subj_math', priority: '普通', due: today(), estimate: 30, done: false, archived: false };
+    const th = taskHTML(evilTask);
+    ok('P2-4 勾选按钮 aria-label 含任务名且转义',
+      th.includes('标记完成任务「高数&lt;刷题&gt;」') && !th.includes('高数<刷题>'));
+    ok('P2-4 展开按钮 aria-label 含任务名', th.includes('展开任务「高数&lt;刷题&gt;」内容'));
+    state.tasks.push(evilTask);
+    renderTasks();
+    const taskListHtml = document.getElementById('taskList').innerHTML;
+    ok('P2-4 任务操作按钮 aria-label 含任务名',
+      taskListHtml.includes('编辑任务「高数&lt;刷题&gt;」')
+      && taskListHtml.includes('删除任务「高数&lt;刷题&gt;」')
+      && taskListHtml.includes('归档任务「高数&lt;刷题&gt;」'));
+    state.tasks = state.tasks.filter(t => t.id !== 'task_a11y');
+
+    renderSettings();
+    const subjHtml = document.getElementById('subjectMgrList').innerHTML;
+    ok('P2-4 科目按钮 aria-label 含科目名',
+      subjHtml.includes('重命名科目「') && subjHtml.includes('修改科目「'));
+
+    // 图表文本替代
+    drawBars('homeChart', [{ label: '1/1', minutes: 30 }, { label: '1/2', minutes: 60 }], false);
+    const homeLabel = document.getElementById('homeChart').getAttribute('aria-label') || '';
+    ok('P2-4 柱状图 aria-label 含总量与逐项',
+      document.getElementById('homeChart').getAttribute('role') === 'img'
+      && homeLabel.includes('共 1小时30分钟') && homeLabel.includes('1/2 1小时'), homeLabel);
+    drawSubjectPie('subjectPieCanvas', [{ name: '高等数学', minutes: 30, color: '#f00' }], 30);
+    const pieLabel = document.getElementById('subjectPieCanvas').getAttribute('aria-label') || '';
+    ok('P2-4 饼图 aria-label 含科目占比', pieLabel.includes('高等数学') && pieLabel.includes('100.0%'), pieLabel);
+
+    const recA11y = { id: 'ses_a11y', date: today(), minutes: 25, mode: 'pomodoro',
+      subject: '高等数学', subjectId: 'subj_math', taskId: '', taskName: '刷题', scheduleId: '',
+      startedAt: new Date().toISOString(), endedAt: new Date(Date.now() + 25 * 60000).toISOString() };
+    state.sessions.push(recA11y);
+    statsState.selectedDate = today(); statsFollowToday = true;
+    renderStats();
+    const recHtml = document.getElementById('statsRecordList').innerHTML;
+    ok('P2-4 记录按钮 aria-label 含任务/科目/日期',
+      recHtml.includes('编辑专注记录「刷题 · 高等数学 · ' + today())
+      && recHtml.includes('删除专注记录「刷题'));
+    const heatEl = document.getElementById('heatmap');
+    ok('P2-4 热力图 aria-label 与隐藏摘要',
+      (heatEl.getAttribute('aria-label') || '').includes('学习活跃度热力图')
+      && document.getElementById('heatmapSummary').textContent.includes('最近 12 周')
+      && heatEl.innerHTML.includes('aria-hidden="true"'));
+    state.sessions = state.sessions.filter(r => r.id !== 'ses_a11y');
+    invalidateSessionIndex();
+
+    // 跨午夜：跟随视图推进（含跨月）
+    statsFollowToday = true; customFollowToday = true;
+    chartFollowMonth = true; calFollowMonth = true; calFollowToday = true;
+    statsState.selectedDate = '2026-12-31';
+    statsState.customStart = '2026-12-25'; statsState.customEnd = '2026-12-31';
+    statsState.chartMonth = new Date(2026, 11, 1);
+    calMonth = new Date(2026, 11, 1);
+    calSelectedDate = '2026-12-31';
+    ok('P2-4 跨午夜 handleDateChange 执行', handleDateChange('2026-12-31', '2027-01-01') === true);
+    ok('P2-4 跟随今天的统计日期推进', statsState.selectedDate === '2027-01-01');
+    ok('P2-4 自定义范围整体平移',
+      statsState.customStart === '2026-12-26' && statsState.customEnd === '2027-01-01');
+    ok('P2-4 跟随本月的图表/日历月份推进',
+      statsState.chartMonth.getFullYear() === 2027 && statsState.chartMonth.getMonth() === 0
+      && calMonth.getFullYear() === 2027 && calMonth.getMonth() === 0);
+    ok('P2-4 跟随今天的日历选中日推进', calSelectedDate === '2027-01-01');
+
+    // 跨午夜：手动历史日期不跳走
+    statsFollowToday = false; customFollowToday = false;
+    chartFollowMonth = false; calFollowMonth = false; calFollowToday = false;
+    statsState.selectedDate = '2026-12-20';
+    statsState.customStart = '2026-12-01'; statsState.customEnd = '2026-12-07';
+    statsState.chartMonth = new Date(2026, 10, 1);
+    calMonth = new Date(2026, 10, 1);
+    calSelectedDate = '2026-12-20';
+    handleDateChange('2027-01-01', '2027-01-02');
+    ok('P2-4 手动历史日期跨午夜不跳走',
+      statsState.selectedDate === '2026-12-20'
+      && statsState.customEnd === '2026-12-07'
+      && statsState.chartMonth.getMonth() === 10
+      && calMonth.getMonth() === 10
+      && calSelectedDate === '2026-12-20');
+    // 恢复跟随状态，避免影响后续
+    statsFollowToday = true; customFollowToday = true;
+    chartFollowMonth = true; calFollowMonth = true;
+    statsState.selectedDate = today();
+    statsState.customStart = dateMinus(today(), 6); statsState.customEnd = today();
+    statsState.chartMonth = new Date(); calMonth = new Date();
+  }
+
+
+  // ===== P2-3 性能：统计索引 / 只渲染当前页 / tick 轻量 / 背景缓存 / resize 防抖 =====
+  {
+    const savedSessions = state.sessions;
+    const savedTimer = state.timer;
+    const savedPage = currentPage;
+    const mkSes = (id, date, minutes, start, end, extra) => Object.assign({
+      id, date, minutes, mode: 'pomodoro', taskId: '', subject: '数学', subjectId: '',
+      taskName: '数学', isManual: false, createdAt: start, scheduleId: '',
+      startedAt: start, endedAt: end
+    }, extra || {});
+    state.sessions = [
+      mkSes('ses_a', '2026-12-20', 25, '2026-12-20T09:00:00', '2026-12-20T09:25:00'),
+      // 跨午夜精确分配 5/20
+      mkSes('ses_b', '2026-12-22', 25, '2026-12-21T23:50:00', '2026-12-22T00:30:00',
+        { daySeconds: { '2026-12-21': 300, '2026-12-22': 1200 } }),
+      // 旧记录无 daySeconds：墙钟比例回退
+      mkSes('ses_c', '2026-12-22', 25, '2026-12-21T23:50:00', '2026-12-22T00:30:00'),
+      mkSes('ses_d', '2026-12-22', 50, '2026-12-22T14:00:00', '2026-12-22T14:50:00',
+        { mode: 'countdown' }),
+    ];
+    invalidateSessionIndex();
+    const oldMins = d => state.sessions.reduce((a, s) =>
+      a + splitSessionByDay(s).filter(g => g.date === d).reduce((x, g) => x + g.minutes, 0), 0);
+    const probeDates = ['2026-12-20', '2026-12-21', '2026-12-22', '2026-12-23'];
+    ok('P2-3 索引 minsOnDate 与旧算法一致（含跨午夜/daySeconds）',
+      probeDates.every(d => Math.abs(minsOnDate(d) - oldMins(d)) < 1e-9),
+      probeDates.map(d => d + '=' + minsOnDate(d) + '/' + oldMins(d)).join(' '));
+    ok('P2-3 索引 segmentsInRange 顺序与总量不变',
+      segmentsInRange('2026-12-21', '2026-12-22').map(g => g.session.id).join(',')
+        === 'ses_b,ses_b,ses_c,ses_c,ses_d');
+    ok('P2-3 索引 sessionsTouchingRange/pomodoro 计数不变',
+      sessionsTouchingRange('2026-12-21', '2026-12-21').map(s => s.id).join(',') === 'ses_b,ses_c'
+      && pomodoroCountInRange('2026-12-22', '2026-12-22') === 2);
+    ok('P2-3 索引复用同一对象', getSegmentIndex() === getSegmentIndex());
+
+    // 索引失效：push（长度变）/ 删除（换数组）/ 原地编辑+保存 / 导入事务
+    const before22 = minsOnDate('2026-12-22');
+    state.sessions.push(mkSes('ses_e', '2026-12-22', 10, '2026-12-22T20:00:00', '2026-12-22T20:10:00'));
+    ok('P2-3 新增记录后索引失效', minsOnDate('2026-12-22') === before22 + 10);
+    state.sessions = state.sessions.filter(s => s.id !== 'ses_e');
+    ok('P2-3 删除记录后索引失效', minsOnDate('2026-12-22') === before22);
+    state.sessions[0].minutes = 35; // 原地编辑，同引用同长度
+    ok('P2-3 原地编辑保存后索引失效', saveQuiet() === true && minsOnDate('2026-12-20') === 35);
+    state.sessions[0].minutes = 25; saveQuiet();
+    const idxBefore = getSegmentIndex();
+    state.timer = freshTimer(false); saveQuiet(); // 与 sessions 无关的保存
+    ok('P2-3 无关保存不重建索引', getSegmentIndex() === idxBefore);
+    const imp = base();
+    imp.sessions = [mkSes('ses_imp', '2026-12-19', 40, '2026-12-19T09:00:00', '2026-12-19T09:40:00')];
+    const impRes = commitStateTransaction(imp, {});
+    ok('P2-3 导入后索引失效', !!(impRes && impRes.ok) && minsOnDate('2026-12-19') === 40
+      && minsOnDate('2026-12-22') === 0);
+
+    // 只渲染当前页 + 切页渲染目标页
+    const counts = { home: 0, timer: 0, tasks: 0, stats: 0, calendar: 0, settings: 0 };
+    const origRenders = { renderHome, renderTimer, renderTasks, renderStats, renderCalendar, renderSettings };
+    renderHome = () => counts.home++;
+    renderTimer = () => counts.timer++;
+    renderTasks = () => counts.tasks++;
+    renderStats = () => counts.stats++;
+    renderCalendar = () => counts.calendar++;
+    renderSettings = () => counts.settings++;
+    currentPage = 'tasks';
+    renderAll();
+    ok('P2-3 renderAll 只渲染当前页',
+      counts.tasks === 1 && counts.home === 0 && counts.timer === 0
+      && counts.stats === 0 && counts.calendar === 0 && counts.settings === 0,
+      JSON.stringify(counts));
+    showPage('home');
+    ok('P2-3 切页渲染目标页', counts.home === 1 && currentPage === 'home');
+    renderHome = origRenders.renderHome; renderTimer = origRenders.renderTimer;
+    renderTasks = origRenders.renderTasks; renderStats = origRenders.renderStats;
+    renderCalendar = origRenders.renderCalendar; renderSettings = origRenders.renderSettings;
+
+    // tick 轻量：运行中不做今日统计；暂停时不重绘计时页
+    state.sessions = savedSessions; invalidateSessionIndex();
+    state.timer = freshTimer(false);
+    state.timer.running = true;
+    state.timer.startedAt = Date.now();
+    state.timer.remaining = 1500; state.timer.planned = 1500;
+    currentPage = 'timer';
+    let statCalls = 0;
+    const origMinsOnDate = minsOnDate, origPomo = pomodoroCountInRange;
+    minsOnDate = d => { statCalls++; return origMinsOnDate(d); };
+    pomodoroCountInRange = (a, b) => { statCalls++; return origPomo(a, b); };
+    tick();
+    ok('P2-3 tick 运行中不全量统计今日分钟', statCalls === 0, 'calls=' + statCalls);
+    minsOnDate = origMinsOnDate; pomodoroCountInRange = origPomo;
+    let timerRenders = 0;
+    const origRenderTimer2 = renderTimer;
+    renderTimer = () => timerRenders++;
+    state.timer.running = false;
+    tick();
+    ok('P2-3 tick 暂停/空闲不重绘计时页', timerRenders === 0);
+    renderTimer = origRenderTimer2;
+
+    // 背景缓存：同背景重复 apply 不再探针；已验证背景切回不再探针
+    let imgCount = 0, lastProbe = null;
+    const OrigImage = Image;
+    Image = class { constructor() { imgCount++; lastProbe = this; } };
+    const savedBg = state.settings.bg;
+    _verifiedBgKeys.clear(); _appliedBgKey = null;
+    state.settings.bg = 'morning_study';
+    applyBackground(); applyBackground(); applyBackground();
+    ok('P2-3 背景未变不重复探针', imgCount === 1, 'img=' + imgCount);
+    if (lastProbe && lastProbe.onload) lastProbe.onload();
+    state.settings.bg = 'solid'; applyBackground();
+    state.settings.bg = 'morning_study'; applyBackground();
+    ok('P2-3 已验证背景切回不探针', imgCount === 1, 'img=' + imgCount);
+    Image = OrigImage;
+    state.settings.bg = savedBg; _appliedBgKey = null; applyBackground();
+
+    // resize 防抖：连发 3 次只重绘一次（异步断言，见文件末尾汇总前 await）
+    let barDraws = 0;
+    const origDrawBars = drawBars;
+    drawBars = id => { if (id === 'homeChart') barDraws++; };
+    currentPage = 'home';
+    scheduleResizeRender(); scheduleResizeRender(); scheduleResizeRender();
+    __resizePromise = new Promise(resolve => setTimeout(() => {
+      drawBars = origDrawBars;
+      resolve(barDraws);
+    }, 260));
+
+    // 合成基准：5000 条 sessions，旧算法（115 个日期逐个全量拆分）vs 索引
+    const bench = [];
+    const baseMs = new Date(2024, 0, 1, 9, 0, 0).getTime();
+    for (let i = 0; i < 5000; i++) {
+      const start = new Date(baseMs + (i % 700) * 86400000 + (i % 8) * 3600000);
+      const end = new Date(start.getTime() + 25 * 60000);
+      bench.push(mkSes('ses_bench_' + i, localDateStr(end), 25,
+        start.toISOString(), end.toISOString()));
+    }
+    state.sessions = bench;
+    const benchDates = Array.from({ length: 115 }, (_, i) =>
+      localDateStr(new Date(baseMs + i * 6 * 86400000)));
+    const tOld0 = Date.now();
+    let oldSum = 0;
+    benchDates.forEach(d => { oldSum += bench.reduce((a, s) =>
+      a + splitSessionByDay(s).filter(g => g.date === d).reduce((x, g) => x + g.minutes, 0), 0); });
+    const oldMs = Date.now() - tOld0;
+    invalidateSessionIndex();
+    const tNew0 = Date.now();
+    const tFp0 = Date.now(); sessionsFingerprint(bench); const fpMs = Date.now() - tFp0;
+    getSegmentIndex();
+    const buildMs = Date.now() - tNew0;
+    let newSum = 0;
+    benchDates.forEach(d => { newSum += minsOnDate(d); });
+    const newMs = Date.now() - tNew0;
+    const tStats0 = Date.now();
+    renderStats();
+    const statsMs = Date.now() - tStats0;
+    console.log('BENCH 5000 sessions: 旧算法115日期=' + oldMs + 'ms 指纹=' + fpMs + 'ms 索引构建=' + buildMs + 'ms 构建+115查询=' + newMs + 'ms renderStats(热索引)=' + statsMs + 'ms');
+    ok('P2-3 基准结果一致且索引显著更快',
+      Math.abs(oldSum - newSum) < 1e-6 && newMs < oldMs,
+      'old=' + oldMs + 'ms new=' + newMs + 'ms sum=' + oldSum + '/' + newSum);
+
+    state.sessions = savedSessions;
+    state.timer = savedTimer;
+    currentPage = savedPage;
+    invalidateSessionIndex();
+  }
+
+
+
+  // ===== 第八批 P2-5：数据安全细节 =====
+  {
+    // 1) 既有事务标记：导入拒绝且不覆盖标记/主数据/导入前备份
+    refreshDiskBaseline();
+    saveQuiet();
+    const mainBefore = localStorage.getItem(KEY);
+    localStorage.setItem(PRE_IMPORT_BACKUP_KEY, 'pre-existing-backup');
+    const markerRaw = JSON.stringify({ txnId: 'txn_other', phase: 'writing',
+      prevHash: 'x', prevLen: 1, nextHash: 'y', nextLen: 2 });
+    localStorage.setItem(TXN_STATE_KEY, markerRaw);
+    const markerRes = commitStateTransaction(base(), {});
+    ok('P2-5 既有事务标记时导入被拒绝', !!(markerRes && !markerRes.ok && markerRes.markerExists),
+       JSON.stringify(markerRes));
+    ok('P2-5 拒绝导入不覆盖标记与主数据',
+      localStorage.getItem(TXN_STATE_KEY) === markerRaw
+      && localStorage.getItem(KEY) === mainBefore
+      && localStorage.getItem(PRE_IMPORT_BACKUP_KEY) === 'pre-existing-backup');
+    localStorage.removeItem(TXN_STATE_KEY);
+    // 保护态旧快照 previousRaw 被忽略：导入前备份必须是磁盘实际值
+    const diskNow = localStorage.getItem(KEY);
+    const prevRes = commitStateTransaction(base(), { previousRaw: 'stale-loadFailure-raw' });
+    ok('P2-5 导入前备份为磁盘实际值而非旧快照',
+      !!(prevRes && prevRes.ok) && localStorage.getItem(PRE_IMPORT_BACKUP_KEY) === diskNow);
+
+    // 2) audit/revisions 超过 200 拒绝（不再静默 slice 截断）
+    const mkAudit = n => Array.from({ length: n }, () => ({
+      at: new Date().toISOString(), type: 'created', actor: 'user', detail: {} }));
+    let auditState = base();
+    auditState.schedules = [{ id: 'sch_1', audit: mkAudit(AUDIT_MAX + 1), revisions: [] }];
+    ok('P2-5 audit 超过上限被拒绝',
+      validateRawState(auditState).errors.some(e => e.includes('audit') && e.includes('上限')),
+      JSON.stringify(validateRawState(auditState).errors.slice(0, 3)));
+    auditState = base();
+    auditState.schedules = [{ id: 'sch_1', audit: mkAudit(AUDIT_MAX), revisions: mkAudit(AUDIT_MAX + 1) }];
+    ok('P2-5 revisions 超过上限被拒绝',
+      validateRawState(auditState).errors.some(e => e.includes('revisions') && e.includes('上限')));
+    auditState = base();
+    auditState.schedules = [{ id: 'sch_1', audit: mkAudit(AUDIT_MAX), revisions: [] }];
+    ok('P2-5 audit 恰好上限不报上限错误',
+      !validateRawState(auditState).errors.some(e => e.includes('上限')));
+
+    // 2b) v5 畸形字段不被默认值吞掉；合法 v5 不误杀
+    const mkV5 = () => { const v = base(); v.schemaVersion = 5; delete v.schedules;
+      v.sessions.forEach(r => delete r.scheduleId); delete v.timer.scheduleId; return v; };
+    ok('P2-5 合法 v5 通过原始校验', validateV5RawState(mkV5()).ok,
+       JSON.stringify(validateV5RawState(mkV5()).errors));
+    let badV5 = mkV5(); badV5.tasks[0].name = 123;
+    ok('P2-5 v5 任务 name 非字符串被拒绝', !validateV5RawState(badV5).ok);
+    badV5 = mkV5(); badV5.tasks[0].done = 'yes';
+    ok('P2-5 v5 done 非布尔被拒绝且迁移抛错', !validateV5RawState(badV5).ok
+      && (() => { try { migrateV5toV6(clone(badV5)); return false; } catch (_) { return true; } })());
+    badV5 = mkV5(); badV5.sessions[0].minutes = '25';
+    ok('P2-5 v5 minutes 非数字被拒绝', !validateV5RawState(badV5).ok);
+    badV5 = mkV5(); badV5.settings.focus = '25';
+    ok('P2-5 v5 settings 类型错误被拒绝', !validateV5RawState(badV5).ok);
+    badV5 = mkV5(); badV5.subjects[0].name = 42;
+    ok('P2-5 v5 科目 name 非字符串被拒绝', !validateV5RawState(badV5).ok);
+    const cmpOld = mkV5(); cmpOld.tasks[0].done = 'yes';
+    const cmpNext = normalizeState(clone(base()));
+    ok('P2-5 迁移比对报告类型改写',
+      compareMigration(cmpOld, cmpNext).some(d => d.includes('done') && d.includes('类型')));
+
+    // 3) 救援副本按内容去重：同内容反复创建不新建、不挤掉其他内容
+    storageKeysSafe().filter(k => k.indexOf(RESCUE_KEY_PREFIX) === 0)
+      .forEach(k => localStorage.removeItem(k));
+    createRescueCopy('rescue-A'); createRescueCopy('rescue-A'); createRescueCopy('rescue-A');
+    let rescueVals = storageKeysSafe().filter(k => k.indexOf(RESCUE_KEY_PREFIX) === 0)
+      .map(k => localStorage.getItem(k));
+    ok('P2-5 同内容救援副本只留一份', rescueVals.length === 1 && rescueVals[0] === 'rescue-A',
+       JSON.stringify(rescueVals));
+    createRescueCopy('rescue-B'); createRescueCopy('rescue-C'); createRescueCopy('rescue-A');
+    rescueVals = storageKeysSafe().filter(k => k.indexOf(RESCUE_KEY_PREFIX) === 0)
+      .map(k => localStorage.getItem(k)).sort();
+    ok('P2-5 重复内容不挤掉其他救援副本',
+      JSON.stringify(rescueVals) === JSON.stringify(['rescue-A', 'rescue-B', 'rescue-C']),
+      JSON.stringify(rescueVals));
+    ok('P2-5 内容哈希区分不同内容', contentHash('rescue-A') !== contentHash('rescue-B'));
+
+    // 3b) 主数据为空但有备份：提示恢复（不进保护态）
+    const mainSaved = localStorage.getItem(KEY);
+    localStorage.removeItem(KEY);
+    localStorage.setItem(PRE_IMPORT_BACKUP_KEY, mainSaved || '{}');
+    const emptyLoaded = load();
+    ok('P2-5 主数据为空但有备份时提示恢复',
+      emptyMainBackupCount >= 1 && loadFailure === null
+      && migrationReport.warnings.some(w => w.includes('本地备份')),
+      'count=' + emptyMainBackupCount);
+    if (mainSaved) localStorage.setItem(KEY, mainSaved);
+    emptyMainBackupCount = 0;
+    refreshDiskBaseline();
+
+    // 4) safe storage：读抛错时界面刷新不中断
+    const realGet = localStorage.getItem;
+    localStorage.getItem = () => { throw new Error('denied'); };
+    let safeThrew = false;
+    try { refreshPreImportRestoreButton(); } catch (_) { safeThrew = true; }
+    const safeVal = storageGetSafe(KEY);
+    localStorage.getItem = realGet;
+    ok('P2-5 存储读抛错不中断初始化刷新', !safeThrew && safeVal === null);
+    storageUnavailable = false;
+
+    // 5) 保护态禁用普通导出 + 导入确认摘要 + 下载延迟回收
+    loadFailure = { raw: '{}', diskRaw: '{}', message: 'test', kind: 'corrupt', reason: 'data-corrupt' };
+    refreshRescueBanner();
+    ok('P2-5 保护态导出按钮禁用', document.getElementById('exportData').disabled === true);
+    let objectUrls = 0;
+    const realCreate = URL.createObjectURL;
+    URL.createObjectURL = () => { objectUrls++; return 'blob:x'; };
+    document.getElementById('exportData').onclick();
+    URL.createObjectURL = realCreate;
+    ok('P2-5 保护态导出被拦截不生成空备份', objectUrls === 0);
+    loadFailure = null;
+    refreshRescueBanner();
+    ok('P2-5 解除保护态后导出按钮恢复', document.getElementById('exportData').disabled === false);
+    const summary = describeImportData(base(), 2048);
+    ok('P2-5 导入确认摘要含版本计数最新记录大小',
+      summary.includes('v6') && summary.includes('1 个任务') && summary.includes('1 条专注记录')
+      && summary.includes('最新记录') && summary.includes('KB'), summary);
+    ok('P2-5 下载延迟回收 object URL',
+      downloadBlob.toString().includes('setTimeout') && downloadBlob.toString().includes('1000'));
+
+    // 6) uid 唯一性与引用完整性
+    const uidSet = new Set(Array.from({ length: 1000 }, () => uid('task')));
+    ok('P2-5 uid 千次生成无重复且字符安全',
+      uidSet.size === 1000 && [...uidSet].every(id => isSafeId(id)));
+    let refState = base();
+    refState.subjects.push({ ...clone(refState.subjects[0]), id: 'subj_dup' });
+    ok('P2-5 科目重名导入被拒绝',
+      validateRawState(refState).errors.some(e => e.includes('科目名称重复')));
+    refState = base(); refState.tasks[0].subjectId = 'subj_missing';
+    ok('P2-5 任务 subjectId 悬空被拒绝', !validateRawState(refState).ok);
+    refState = base(); refState.sessions[0].subjectId = 'subj_missing';
+    ok('P2-5 记录 subjectId 悬空被拒绝', !validateRawState(refState).ok);
+    refState = base(); refState.sessions[0].taskId = 'task_deleted';
+    const danglingTask = validateRawState(refState);
+    ok('P2-5 已删任务历史记录只警告不拒绝', danglingTask.ok
+      && danglingTask.warnings.some(w => w.includes('任务已删除')),
+      JSON.stringify(danglingTask.errors));
+    refState = base(); refState.timer.taskId = 'task_missing';
+    ok('P2-5 timer taskId 悬空被拒绝', !validateRawState(refState).ok);
+    refState = base(); refState.timer.scheduleId = 'sch_missing';
+    ok('P2-5 timer scheduleId 悬空被拒绝', !validateRawState(refState).ok);
+    refState = base(); refState.sessions[0].scheduleId = 'sch_deleted';
+    ok('P2-5 已删计划历史记录不拒绝', validateRawState(refState).ok,
+       JSON.stringify(validateRawState(refState).errors));
+
+    // 6b) 重命名只按 ID 同步；筛选按 ID
+    const savedStateParts = clone({ subjects: state.subjects, tasks: state.tasks,
+      sessions: state.sessions, schedules: state.schedules, timer: state.timer });
+    state.subjects = [
+      { id: 'subj_a', name: '数学', color: '#FF6B8B', enabled: true, archived: false, builtIn: false },
+      { id: 'subj_b', name: '数学', color: '#5AC8FA', enabled: true, archived: false, builtIn: false },
+    ];
+    state.tasks = [
+      { id: 'task_a', name: 'A', subject: '数学', subjectId: 'subj_a' },
+      { id: 'task_b', name: 'B', subject: '数学', subjectId: 'subj_b' },
+      { id: 'task_legacy', name: 'L', subject: '数学', subjectId: '' },
+    ];
+    state.sessions = [{ id: 'ses_a', subject: '数学', subjectId: 'subj_a' },
+      { id: 'ses_b', subject: '数学', subjectId: 'subj_b' }];
+    state.schedules = [{ id: 'sch_a', subject: '数学', subjectId: 'subj_a' }];
+    state.timer = { ...freshTimer(false), subject: '数学', subjectId: 'subj_a' };
+    const renameRes = renameSubject('subj_a', '高等数学');
+    ok('P2-5 重命名只同步同 ID 引用',
+      renameRes.ok && state.tasks[0].subject === '高等数学'
+      && state.tasks[1].subject === '数学' && state.tasks[2].subject === '数学'
+      && state.sessions[0].subject === '高等数学' && state.sessions[1].subject === '数学'
+      && state.schedules[0].subject === '高等数学' && state.timer.subject === '高等数学');
+    ok('P2-5 重命名为已有科目名被拒绝', !renameSubject('subj_a', '数学').ok);
+    // 筛选按 ID：选项值是 id，选 subj_b 只出 B 任务
+    state.tasks.forEach(t => Object.assign(t, { content: '', priority: '普通', due: '',
+      estimate: 10, done: false, archived: false, completed: null, created: today() }));
+    document.getElementById('taskFilter').value = 'all';
+    document.getElementById('taskSubjectFilter').value = 'subj_b';
+    renderTasks();
+    const filterHtml = document.getElementById('taskSubjectFilter').innerHTML;
+    const listHtml = document.getElementById('taskList').innerHTML;
+    ok('P2-5 任务筛选选项按科目 ID', filterHtml.includes('value="subj_b"'));
+    ok('P2-5 任务筛选按 ID 不串同名科目',
+      listHtml.includes('data-edit="task_b"') && !listHtml.includes('data-edit="task_a"'));
+    Object.assign(state, savedStateParts);
+    invalidateSessionIndex();
+
+    // 7) 补录未来拒绝、重叠检测
+    const nowMs = Date.now();
+    ok('P2-5 未来补录被拒绝',
+      manualRecordTimeError(nowMs + 3600000, nowMs + 5100000, nowMs).includes('未来'));
+    ok('P2-5 过去补录不拦截',
+      manualRecordTimeError(nowMs - 3600000, nowMs - 2100000, nowMs) === '');
+    const savedSessions2 = state.sessions;
+    state.sessions = [{ id: 'ses_overlap', startedAt: new Date(nowMs - 3600000).toISOString(),
+      endedAt: new Date(nowMs - 2100000).toISOString() }];
+    ok('P2-5 重叠记录可检出且排除自身',
+      findOverlappingSessions(nowMs - 3000000, nowMs - 1500000, '').length === 1
+      && findOverlappingSessions(nowMs - 3000000, nowMs - 1500000, 'ses_overlap').length === 0
+      && findOverlappingSessions(nowMs - 7200000, nowMs - 5400000, '').length === 0);
+    state.sessions = savedSessions2;
+    invalidateSessionIndex();
+    refreshDiskBaseline();
+  }
+
+  // 全部清空：所有 myTomato_ 键消失，其他应用键保留（放最后，会删主数据）
+  const clearRes = clearAllAppData();
+  ok('P1-12 全部清空成功', clearRes.ok === true && clearRes.remaining.length === 0);
+  ok('P1-12 全部清空后各 KEY 不存在',
+     [KEY, PRE_IMPORT_BACKUP_KEY, IMPORT_SOURCE_BACKUP_KEY, TXN_STATE_KEY,
+      MIGRATE_BACKUP_PREFIX + '20260101-000000000', RESCUE_KEY_PREFIX + '1']
+       .every(k => localStorage.getItem(k) === null));
+  ok('P1-12 全部清空不误删其他键', localStorage.getItem('other_app_key') === 'keep');
+})();
+`;
+
+try {
+  vm.runInContext(code + tests, sandbox, { filename: 'index-embedded.js' });
+} catch (e) {
+  console.error('运行失败:', e && e.stack || e);
+  process.exit(1);
+}
+
+// ===== 补充：旧 ISO 数据整页重载不进保护态 =====
+try {
+  const storage2 = makeStorage();
+  const now = Date.now();
+  const legacyState = {
+    schemaVersion: 6, tasks: [], schedules: [], sessions: [],
+    subjects: [{ id: 'subj_math', name: '高等数学', color: '#FF6B8B', enabled: true, archived: false, builtIn: true }],
+    settings: { dailyGoal: 4, weeklyGoal: 25, focus: 25, brk: 5, longBreak: 15, longEvery: 4, color: '#355B50', theme: 'library', bg: 'solid' },
+    timer: { mode: 'pomodoro', phase: 'focus', running: false, startedAt: null,
+      sessionStartAt: new Date(now - 300000).toISOString(), remaining: 1200, elapsed: 300,
+      planned: 1500, taskId: '', subject: '', subjectId: '', pomodoroCount: 0, scheduleId: '' },
+  };
+  storage2.setItem('myTomato_v1_data', JSON.stringify(legacyState));
+  const sandbox2 = createSandbox(storage2);
+  vm.runInContext(code + `
+    __report('补充 旧 ISO 数据重载不进保护态', loadFailure === null,
+      loadFailure ? loadFailure.message : '');
+    __report('补充 重载后 sessionStartAt 为数字毫秒', typeof state.timer.sessionStartAt === 'number');
+    __report('补充 重载后保存成功', saveQuiet() === true);
+    __report('补充 重载保存后磁盘为数字毫秒',
+      typeof JSON.parse(localStorage.getItem(KEY)).timer.sessionStartAt === 'number');
+  `, sandbox2, { filename: 'index-embedded-reload.js' });
+} catch (e) {
+  results.push({ name: '补充 旧 ISO 重载运行', ok: false, extra: String(e && e.stack || e) });
+}
+
+
+
+// ===== P2-5：存储被禁用时整页仍渲染并进入保护态 =====
+try {
+  const deniedStorage = {
+    getItem: () => { throw new Error('denied'); },
+    setItem: () => { throw new Error('denied'); },
+    removeItem: () => { throw new Error('denied'); },
+  };
+  const sandbox3 = createSandbox(deniedStorage);
+  vm.runInContext(code + `
+    __report('P2-5 存储禁用时脚本不中断且进保护态', loadFailure !== null,
+      loadFailure ? loadFailure.message : 'no loadFailure');
+    __report('P2-5 存储禁用时标记不可用', storageUnavailable === true);
+    __report('P2-5 存储禁用时界面已渲染', !!document.getElementById('homeMetrics'));
+  `, sandbox3, { filename: 'index-embedded-denied.js' });
+} catch (e) {
+  results.push({ name: 'P2-5 存储禁用重载运行', ok: false, extra: String(e && e.stack || e) });
+}
+
+// ===== E：Service Worker 逻辑测试（stub caches/fetch）=====
+async function runSwTests() {
+  const swCode = fs.readFileSync(path.join(__dirname, '..', 'sw.js'), 'utf8');
+  new vm.Script(swCode, { filename: 'sw.js' });
+  const ok = (name, cond, extra) => results.push({ name, ok: !!cond, extra: extra || '' });
+  ok('E CACHE 已 bump 到 r4', swCode.includes("const CACHE = 'mytomato-r4'"));
+  ok('P2-3 SW 预缓存单入口（无 ./ 重复）',
+    swCode.includes("'./index.html'") && !/^\s*'\.\/',/m.test(swCode)
+    && swCode.includes("networkFirst(request, ['./index.html'])"));
+  ok('E 页面监听 SW 更新提示', html.includes('controllerchange') && html.includes('新版本已就绪'));
+  ok('E 注册失败有提示', html.includes('离线功能未启用'));
+  ok('P2-2 统计范围 5 列网格', html.includes('grid-template-columns:repeat(5,minmax(0,1fr))'));
+  ok('P2-2 科目管理行用主题变量', html.includes('.subject-mgr-item{') && html.includes('background:var(--bg);'));
+  ok('P2-2 横幅有深色底与加深遮罩', html.includes('background-color:#33413a') && html.includes('rgba(25,28,25,.74)'));
+  ok('P2-2 PNG 页脚随画布高度', html.includes('70, c.height - 50'));
+  ok('P2-4 弹窗语义 role/aria-modal/labelledby',
+    (html.match(/role="dialog" aria-modal="true" aria-labelledby=/g) || []).length === 2);
+  ok('P2-4 toast aria-live 初始 polite',
+    html.includes('id="toast" role="status" aria-live="polite" aria-atomic="true"'));
+  ok('P2-4 导航/切换按钮初始 aria 状态',
+    html.includes('data-page="home" aria-current="page"')
+    && html.includes('data-mode="pomodoro" aria-pressed="true"')
+    && html.includes('data-range="day" aria-pressed="true"'));
+  ok('P2-4 表单标签关联',
+    html.includes('for="dailyGoal"') && html.includes('for="weeklyGoal"')
+    && html.includes('id="taskFilter" aria-label="按状态筛选任务"')
+    && html.includes('id="customStart" aria-label="自定义范围开始日期"'));
+  ok('P2-4 canvas role=img 初始标签', (html.match(/<canvas[^>]*role="img"/g) || []).length >= 3);
+  ok('P2-4 触控热区 44px（伪元素扩热区）',
+    html.includes('.check:after{content:"";position:absolute;inset:-12px}')
+    && html.includes('.color-dot:after{content:"";position:absolute;inset:-9px}')
+    && html.includes('min-height:44px'));
+  ok('P2-4 focus-visible 含 textarea', html.includes('textarea:focus-visible'));
+  ok('P2-4 prefers-reduced-motion', html.includes('@media (prefers-reduced-motion: reduce)'));
+  ok('P2-4 小屏日历与输入 16px 防缩放',
+    html.includes('@media(max-width:380px)') && html.includes('.custom-range-row input{font-size:16px'));
+  ok('P2-4 toast 移动端避开底部导航',
+    html.includes('.toast{bottom:calc(88px + env(safe-area-inset-bottom))}'));
+
+  const ORIGIN = 'https://example.com';
+  const keyOf = k => {
+    const raw = typeof k === 'string' ? k : k.url;
+    const u = new URL(raw, ORIGIN + '/my-tomato/');
+    return u.pathname.replace(/\/$/, '/index.html');
+  };
+  function makeSw(fetchImpl) {
+    const store = new Map();
+    const timers = [];
+    const cache = {
+      match: async k => {
+        const hit = store.get(keyOf(k));
+        return hit ? hit.clone() : undefined;
+      },
+      put: async (k, res) => { store.set(keyOf(k), res.clone()); },
+      addAll: async urls => { for (const u of urls) store.set(keyOf(u), new Response('core:' + u)); },
+    };
+    const listeners = {};
+    const sandbox = {
+      console, URL, Response, Promise,
+      setTimeout: (fn, ms) => { timers.push(fn); return timers.length; },
+      clearTimeout: () => {},
+      fetch: fetchImpl,
+      caches: {
+        open: async () => cache,
+        keys: async () => ['mytomato-r3'],
+        delete: async () => true,
+      },
+    };
+    sandbox.self = sandbox;
+    sandbox.location = { origin: ORIGIN };
+    sandbox.skipWaiting = async () => {};
+    sandbox.clients = { claim: async () => {} };
+    sandbox.addEventListener = (ev, fn) => { listeners[ev] = fn; };
+    vm.createContext(sandbox);
+    vm.runInContext(swCode, sandbox, { filename: 'sw.js' });
+    const fire = req => {
+      const ev = { request: req, _res: null, _wait: [],
+        respondWith(p) { this._res = Promise.resolve(p); },
+        waitUntil(p) { this._wait.push(Promise.resolve(p)); } };
+      listeners.fetch(ev);
+      return ev;
+    };
+    return { store, cache, timers, fire, listeners };
+  }
+  const navReq = { method: 'GET', mode: 'navigate', destination: 'document', url: ORIGIN + '/my-tomato/' };
+  const manifestReq = { method: 'GET', mode: 'cors', destination: 'manifest', url: ORIGIN + '/my-tomato/manifest.webmanifest' };
+  const iconReq = { method: 'GET', mode: 'no-cors', destination: 'image', url: ORIGIN + '/my-tomato/icon-192.png' };
+
+  // 导航 ok：返回新版并写入缓存（离线不再是旧版）
+  {
+    const sw = makeSw(async () => new Response('NEW-INDEX', { status: 200 }));
+    await sw.cache.put('./index.html', new Response('OLD-INDEX'));
+    const ev = sw.fire({ ...navReq });
+    const res = await ev._res;
+    ok('E 导航 ok 返回新版', (await res.text()) === 'NEW-INDEX');
+    const cached = await sw.cache.match('./index.html');
+    ok('E 导航 ok 写入离线缓存', cached && (await cached.text()) === 'NEW-INDEX');
+  }
+  // 导航 500：回退缓存，不把错误页给用户
+  {
+    const sw = makeSw(async () => new Response('SERVER ERROR', { status: 500 }));
+    await sw.cache.put('./index.html', new Response('OLD-INDEX'));
+    const res = await sw.fire({ ...navReq })._res;
+    ok('E 导航 500 回退缓存', (await res.text()) === 'OLD-INDEX');
+  }
+  // 导航断网：回退缓存
+  {
+    const sw = makeSw(async () => { throw new Error('offline'); });
+    await sw.cache.put('./index.html', new Response('OLD-INDEX'));
+    const res = await sw.fire({ ...navReq })._res;
+    ok('E 导航断网回退缓存', (await res.text()) === 'OLD-INDEX');
+  }
+  // 导航超时：回退缓存（手动触发超时定时器）
+  {
+    const sw = makeSw(() => new Promise(() => {}));
+    await sw.cache.put('./index.html', new Response('OLD-INDEX'));
+    const ev = sw.fire({ ...navReq });
+    await new Promise(r => setImmediate(r));
+    sw.timers.forEach(fn => fn());
+    const res = await ev._res;
+    ok('E 导航超时回退缓存', (await res.text()) === 'OLD-INDEX');
+  }
+  // manifest 网络优先：新版生效并写缓存；500 回退缓存
+  {
+    const sw = makeSw(async () => new Response('NEW-MANIFEST', { status: 200 }));
+    await sw.cache.put('./manifest.webmanifest', new Response('OLD-MANIFEST'));
+    const res = await sw.fire({ ...manifestReq })._res;
+    ok('E manifest 返回新版', (await res.text()) === 'NEW-MANIFEST');
+    const cached = await sw.cache.match('./manifest.webmanifest');
+    ok('E manifest 写入缓存', cached && (await cached.text()) === 'NEW-MANIFEST');
+  }
+  {
+    const sw = makeSw(async () => new Response('ERR', { status: 500 }));
+    await sw.cache.put('./manifest.webmanifest', new Response('OLD-MANIFEST'));
+    const res = await sw.fire({ ...manifestReq })._res;
+    ok('E manifest 500 回退缓存', (await res.text()) === 'OLD-MANIFEST');
+  }
+  // 安装预缓存后断网导航（./ 与 ./index.html 两种 URL）都能打开
+  {
+    const sw = makeSw(async () => { throw new Error('offline'); });
+    const installEv = { _wait: [], waitUntil(p) { this._wait.push(Promise.resolve(p)); } };
+    sw.listeners.install(installEv);
+    await Promise.all(installEv._wait);
+    ok('P2-3 SW 安装预缓存 6 个文件', sw.store.size === 6, 'size=' + sw.store.size);
+    const resRoot = await sw.fire({ ...navReq })._res;
+    ok('P2-3 SW 断网导航 ./ 回退单入口缓存',
+      (await resRoot.text()) === 'core:./index.html');
+    const resIndex = await sw.fire({ ...navReq, url: ORIGIN + '/my-tomato/index.html' })._res;
+    ok('P2-3 SW 断网导航 index.html 回退缓存',
+      (await resIndex.text()) === 'core:./index.html');
+  }
+  // 静态资源 SWR：先给缓存，后台更新
+  {
+    const sw = makeSw(async () => {
+      const r = new Response('NEW-ICON', { status: 200 });
+      Object.defineProperty(r, 'type', { value: 'basic' });
+      return r;
+    });
+    await sw.cache.put(iconReq, new Response('OLD-ICON'));
+    const ev = sw.fire({ ...iconReq });
+    const res = await ev._res;
+    ok('E 静态资源先返回缓存', (await res.text()) === 'OLD-ICON');
+    await Promise.all(ev._wait);
+    const cached = await sw.cache.match(iconReq);
+    ok('E 静态资源后台已更新缓存', cached && (await cached.text()) === 'NEW-ICON');
+  }
+}
+
+(async () => {
+  try {
+    if (sandbox.__notifyPromise) await sandbox.__notifyPromise;
+    if (sandbox.__resizePromise) {
+      const draws = await sandbox.__resizePromise;
+      results.push({ name: 'P2-3 resize 防抖只重绘一次', ok: draws === 1, extra: 'draws=' + draws });
+    }
+    results.push({
+      name: 'A 优先 SW showNotification',
+      ok: Array.isArray(sandbox.__swNotifyCalls) && sandbox.__swNotifyCalls.length === 1
+        && /休息结束/.test(sandbox.__swNotifyCalls[0].body || ''),
+      extra: JSON.stringify(sandbox.__swNotifyCalls || []),
+    });
+    await runSwTests();
+  } catch (e) {
+    results.push({ name: 'E SW 测试运行', ok: false, extra: String(e && e.stack || e) });
+  }
+  let failed = 0;
+  for (const r of results) {
+    console.log(`${r.ok ? 'PASS' : 'FAIL'} ${r.name}${r.ok ? '' : ' :: ' + r.extra}`);
+    if (!r.ok) failed++;
+  }
+  console.log(`\n共 ${results.length} 项，失败 ${failed} 项`);
+  process.exit(failed ? 1 : 0);
+})();
