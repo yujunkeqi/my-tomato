@@ -1236,6 +1236,7 @@ const tests = `
     const resetPlanState = () => {
       state.tasks = []; state.schedules = []; state.subjects = []; state.sessions = [];
       state.settings = { ...createDefaultState().settings };
+      state.settings.plan.review = false; // 旧批次计数隔离：复习专项测试再显式开启
       state.timer = freshTimer(false);
       invalidateSessionIndex();
     };
@@ -1900,6 +1901,186 @@ const tests = `
     ok('自适应 保存兼容校验通过', saveQuiet() === true
       && validateRawState(JSON.parse(localStorage.getItem(KEY))).ok
       && JSON.stringify(JSON.parse(localStorage.getItem(KEY)).settings.plan.restDays) === '[0]');
+
+
+    // ===== 复习提醒批：间隔重复链 / 上限 / 休息日 / 英语不触发 / 撤销取消 =====
+    ok('复习 默认开启且旧设置补默认开',
+      defaultPlanSettings().review === true
+      && normalizePlanSettings({ dailyMinutes: 360 }).review === true
+      && normalizePlanSettings({ review: false }).review === false);
+    const evilReview = clone(oldNorm);
+    evilReview.settings.plan = { ...defaultPlanSettings(), review: 'yes' };
+    ok('复习 review 非布尔被原始校验拒绝', !validateRawState(evilReview).ok);
+    ok('复习 时长 30% 取整到5分钟且钳制 15-60',
+      reviewMinutesFor(200) === 60 && reviewMinutesFor(120) === 35
+      && reviewMinutesFor(90) === 25 && reviewMinutesFor(30) === 15
+      && reviewMinutesFor(300) === 60);
+
+    // 链式四轮：间隔相对完成日 1/3/7/15，基数时长不逐轮缩水，第4轮后终止
+    resetPlanState();
+    state.settings.plan.review = true;
+    state.settings.plan.restDays = [];
+    const rt = ensurePlanTask(PLAN_SUBJECTS[0], '数学二·极限（武忠祥）', 200,
+      ensurePlanSubject(PLAN_SUBJECTS[0]).subject).task;
+    const rBase = createSchedule({ taskId: rt.id, date: today(), mode: 'flexible',
+      plannedMinutes: 200, note: '自动安排' }).schedule;
+    const rDone1 = transitionSchedule(rBase.id, 'done');
+    ok('复习 完成生成第1轮（+1天 60分钟 flexible）',
+      rDone1.review.created === true && rDone1.review.round === 1
+      && rDone1.review.schedule.date === addDaysToDateStr(today(), 1)
+      && rDone1.review.schedule.plannedMinutes === 60
+      && rDone1.review.schedule.mode === 'flexible'
+      && rDone1.review.schedule.taskId === rt.id
+      && isReviewSchedule(rDone1.review.schedule));
+    const r1 = rDone1.review.schedule;
+    const rDone2 = transitionSchedule(r1.id, 'done');
+    ok('复习 第1轮完成链式生成第2轮（+3天）',
+      rDone2.review.created === true && rDone2.review.round === 2
+      && rDone2.review.schedule.date === addDaysToDateStr(today(), 3)
+      && rDone2.review.schedule.plannedMinutes === 60);
+    const rDone3 = transitionSchedule(rDone2.review.schedule.id, 'done');
+    ok('复习 第2轮完成生成第3轮（+7天）',
+      rDone3.review.created === true && rDone3.review.round === 3
+      && rDone3.review.schedule.date === addDaysToDateStr(today(), 7));
+    const rDone4 = transitionSchedule(rDone3.review.schedule.id, 'done');
+    ok('复习 第3轮完成生成第4轮（+15天）',
+      rDone4.review.created === true && rDone4.review.round === 4
+      && rDone4.review.schedule.date === addDaysToDateStr(today(), 15));
+    const rDone5 = transitionSchedule(rDone4.review.schedule.id, 'done');
+    ok('复习 第4轮完成不再生成',
+      rDone5.review.created === false && rDone5.review.reason === 'finalRound'
+      && state.schedules.filter(sc => isReviewSchedule(sc)).length === 4);
+
+    // 番茄结算自动完成同样触发
+    resetPlanState();
+    state.settings.plan.review = true;
+    state.settings.plan.restDays = [];
+    const at2 = ensurePlanTask(PLAN_SUBJECTS[2], '自动控制原理·期末复习（至第六章PID）', 210,
+      ensurePlanSubject(PLAN_SUBJECTS[2]).subject).task;
+    const autoSc = createSchedule({ taskId: at2.id, date: today(), mode: 'flexible',
+      plannedMinutes: 120, note: '自动安排' }).schedule;
+    state.sessions.push({ id: 'sess_review_auto', date: today(), minutes: 120,
+      mode: 'pomodoro', taskId: at2.id, subject: '自动控制原理', subjectId: at2.subjectId,
+      taskName: at2.name, scheduleId: autoSc.id,
+      startedAt: today() + 'T09:00:00', endedAt: today() + 'T11:00:00',
+      createdAt: new Date().toISOString() });
+    const syncReview = syncScheduleAfterSession(autoSc.id);
+    ok('复习 番茄结算自动完成触发第1轮（120→35分钟）',
+      syncReview.autoDone === true && syncReview.review.created === true
+      && syncReview.review.schedule.plannedMinutes === 35
+      && syncReview.review.schedule.date === addDaysToDateStr(today(), 1));
+
+    // 英语二单词不触发；开关关闭不触发且已有复习不动
+    resetPlanState();
+    state.settings.plan.review = true;
+    state.settings.plan.restDays = [];
+    const et = ensurePlanTask(PLAN_SUBJECTS[1], '英语二·单词', 30,
+      ensurePlanSubject(PLAN_SUBJECTS[1]).subject).task;
+    const engSc = createSchedule({ taskId: et.id, date: today(), mode: 'flexible',
+      plannedMinutes: 30, note: '自动安排' }).schedule;
+    const engDone = transitionSchedule(engSc.id, 'done');
+    ok('复习 英语二单词完成不生成复习链',
+      engDone.review.created === false && engDone.review.reason === 'englishDaily'
+      && !state.schedules.some(sc => isReviewSchedule(sc)));
+    const mt2 = ensurePlanTask(PLAN_SUBJECTS[0], '数学二·极限（武忠祥）', 120,
+      ensurePlanSubject(PLAN_SUBJECTS[0]).subject).task;
+    const mathSc = createSchedule({ taskId: mt2.id, date: today(), mode: 'flexible',
+      plannedMinutes: 120, note: '自动安排' }).schedule;
+    state.settings.plan.review = false;
+    const offDone = transitionSchedule(mathSc.id, 'done');
+    ok('复习 开关关闭不生成新复习',
+      offDone.review.created === false && offDone.review.reason === 'reviewOff'
+      && !state.schedules.some(sc => isReviewSchedule(sc)));
+
+    // 幂等：同任务同轮次已有未取消复习不重复；撤销完成取消复习后可重新生成
+    resetPlanState();
+    state.settings.plan.review = true;
+    state.settings.plan.restDays = [];
+    const it = ensurePlanTask(PLAN_SUBJECTS[0], '数学二·极限（武忠祥）', 120,
+      ensurePlanSubject(PLAN_SUBJECTS[0]).subject).task;
+    const dayA = createSchedule({ taskId: it.id, date: today(), mode: 'flexible',
+      plannedMinutes: 120, note: '自动安排' }).schedule;
+    const dayB = createSchedule({ taskId: it.id, date: today(), mode: 'flexible',
+      plannedMinutes: 120, note: '自动安排' }).schedule;
+    transitionSchedule(dayA.id, 'done');
+    const dupDoneReview = transitionSchedule(dayB.id, 'done');
+    ok('复习 同任务同轮次幂等不重复生成',
+      dupDoneReview.review.created === false && dupDoneReview.review.reason === 'exists'
+      && state.schedules.filter(sc => isReviewSchedule(sc)
+        && sc.status !== 'canceled').length === 1);
+    const reviewToCancel = state.schedules.find(sc => isReviewSchedule(sc));
+    const undoReview = transitionSchedule(dayA.id, 'undoDone', { confirm: true });
+    ok('复习 撤销完成取消其生成的未完成复习并报告',
+      undoReview.ok && undoReview.reviewCancel.canceled === 1
+      && findSchedule(reviewToCancel.id).status === 'canceled');
+    const redoReview = transitionSchedule(dayA.id, 'done');
+    ok('复习 撤销后重新完成可再生成第1轮',
+      redoReview.review.created === true
+      && state.schedules.filter(sc => isReviewSchedule(sc)
+        && sc.status === 'planned').length === 1);
+
+    // 休息日顺延：目标日设为休息日 → 下一学习日
+    resetPlanState();
+    state.settings.plan.review = true;
+    const restTarget = addDaysToDateStr(today(), 1);
+    state.settings.plan.restDays = [dateObj(restTarget).getDay()];
+    const wt = ensurePlanTask(PLAN_SUBJECTS[0], '数学二·极限（武忠祥）', 120,
+      ensurePlanSubject(PLAN_SUBJECTS[0]).subject).task;
+    const wSc = createSchedule({ taskId: wt.id, date: today(), mode: 'flexible',
+      plannedMinutes: 120, note: '自动安排' }).schedule;
+    const wDone = transitionSchedule(wSc.id, 'done');
+    ok('复习 落在休息日顺延到下一学习日',
+      wDone.review.created === true
+      && wDone.review.schedule.date === addDaysToDateStr(today(), 2)
+      && wDone.review.deferredReason === 'rest');
+
+    // 每日上限 90：目标日已有 60 分钟复习，再加 60 超限 → 顺延次日
+    resetPlanState();
+    state.settings.plan.review = true;
+    state.settings.plan.restDays = [];
+    const capTask = ensurePlanTask(PLAN_SUBJECTS[2], '自动控制原理·期末复习（至第六章PID）', 210,
+      ensurePlanSubject(PLAN_SUBJECTS[2]).subject).task;
+    createSchedule({ taskId: capTask.id, date: addDaysToDateStr(today(), 1),
+      mode: 'flexible', plannedMinutes: 60,
+      note: '复习·第1轮（源计划 sch_existing，基数 200 分钟）' });
+    const ct4 = ensurePlanTask(PLAN_SUBJECTS[0], '数学二·极限（武忠祥）', 200,
+      ensurePlanSubject(PLAN_SUBJECTS[0]).subject).task;
+    const capSc = createSchedule({ taskId: ct4.id, date: today(), mode: 'flexible',
+      plannedMinutes: 200, note: '自动安排' }).schedule;
+    const capDone = transitionSchedule(capSc.id, 'done');
+    ok('复习 每日上限90超限顺延到下一学习日',
+      capDone.review.created === true
+      && capDone.review.schedule.date === addDaysToDateStr(today(), 2)
+      && capDone.review.deferredReason === 'cap'
+      && reviewMinutesOnDate(addDaysToDateStr(today(), 1)) === 60
+      && reviewMinutesOnDate(addDaysToDateStr(today(), 2)) === 60);
+
+    // 徽标与今日汇总；与自动生成并存（复习不占生成幂等名额）
+    resetPlanState();
+    state.settings.plan.review = true;
+    state.settings.plan.restDays = [];
+    state.settings.plan.sprintEnabled = false;
+    const bt2 = ensurePlanTask(PLAN_SUBJECTS[0], '数学二·基础阶段（武忠祥）', 180,
+      ensurePlanSubject(PLAN_SUBJECTS[0]).subject).task;
+    const todayReview = createSchedule({ taskId: bt2.id, date: today(), mode: 'flexible',
+      plannedMinutes: 35, note: '复习·第2轮（源计划 sch_x，基数 120 分钟）' }).schedule;
+    renderTodayPlan();
+    ok('复习 今日计划徽标与今日复习汇总',
+      document.getElementById('todayPlanList').innerHTML.includes('复习·第2轮')
+      && document.getElementById('todayPlanSummary').textContent.includes('今日复习 1 项'));
+    ok('复习 日视图行徽标',
+      planRowHTML(findSchedule(todayReview.id), today()).includes('复习·第2轮'));
+    const genWithReview = generateAutoPlan(1, today(), { adaptive: false });
+    ok('复习 与自动生成并存不互相顶掉',
+      genWithReview.created === 3
+      && state.schedules.some(sc => sc.date === today() && sc.note === '自动安排'
+        && sc.subject === '数学二')
+      && findSchedule(todayReview.id).status === 'planned');
+    // 保存兼容：review 随 settings 落盘且原始校验通过
+    refreshDiskBaseline();
+    ok('复习 保存兼容校验通过', saveQuiet() === true
+      && validateRawState(JSON.parse(localStorage.getItem(KEY))).ok
+      && JSON.parse(localStorage.getItem(KEY)).settings.plan.review === true);
 
 
     Object.assign(state, savedParts);
