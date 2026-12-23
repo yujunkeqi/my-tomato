@@ -13,7 +13,7 @@
 <meta name="apple-mobile-web-app-title" content="My Tomato">
 <link rel="apple-touch-icon" href="./icon-180.png">
 <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
-<title>My Tomato V1.2.6 · 任务管理优化版</title>
+<title>My Tomato V1.3-dev · 第二阶段收尾修复（Schema v6 数据安全加固）</title>
 <style>
 :root{
   --bg:#f5f5f7;
@@ -168,6 +168,23 @@ button:focus-visible,input:focus-visible,select:focus-visible{
 .color-dot{width:26px;height:26px;border-radius:50%;border:2px solid white;box-shadow:0 0 0 1px #ddd}
 .toast{position:fixed;bottom:26px;left:50%;transform:translateX(-50%);background:#1d1d1f;color:white;padding:11px 18px;border-radius:12px;z-index:99;box-shadow:0 10px 30px rgba(0,0,0,.18);display:none;font-size:13px;max-width:90vw;text-align:center}
 .mobile-nav{display:none}
+
+/* ===== P0-4：数据损坏保护条 ===== */
+.data-rescue-banner{
+  position:sticky;top:0;z-index:120;
+  display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+  padding:10px clamp(12px,3vw,24px);
+  background:#fff4e5;border-bottom:1px solid #f0c48a;color:#7a4a12;
+  font-size:12px;line-height:1.5;
+}
+.data-rescue-banner[hidden]{display:none}
+.data-rescue-text{display:flex;flex-direction:column;gap:2px;min-width:0}
+.data-rescue-text b{font-size:13px}
+.data-rescue-actions{display:flex;gap:8px;flex-wrap:wrap}
+.data-rescue-actions .pill,.data-rescue-actions .danger{background:#fff;border:1px solid #e8b877}
+:root[data-theme="night"] .data-rescue-banner{background:#3a2a16;border-color:#7a5a2a;color:#f0d3a8}
+:root[data-theme="night"] .data-rescue-actions .pill,
+:root[data-theme="night"] .data-rescue-actions .danger{background:#2a1f12;border-color:#7a5a2a;color:#f0d3a8}
 
 /* ========== V1.2.2 统计页面：磨砂玻璃 + 柔和渐变 ========== */
 .stats-glass-shell{
@@ -670,12 +687,25 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 </style>
 </head>
 <body>
+<!-- P0-4：本地数据损坏保护条（默认隐藏） -->
+<div class="data-rescue-banner" id="dataRescueBanner" hidden>
+  <div class="data-rescue-text">
+    <b>本地数据读取失败，写入已暂停</b>
+    <span id="dataRescueMsg">原始数据已备份在浏览器本地，请先下载或导入备份。</span>
+  </div>
+  <div class="data-rescue-actions">
+    <button class="pill" type="button" id="recoverStaleMarkerBtn" style="display:none">保留当前数据并清理遗留标记</button>
+    <button class="pill" type="button" id="rescueDownloadBtn">下载损坏数据</button>
+    <button class="pill" type="button" id="rescueImportBtn">导入备份</button>
+    <button class="danger" type="button" id="rescueResetBtn">确认重置</button>
+  </div>
+</div>
 <div class="bg-layer" id="bgLayer" aria-hidden="true"></div>
 <div class="app">
 <aside class="sidebar">
   <div class="brand">
     <div class="tomato">🍅</div>
-    <div><strong>My Tomato <span class="ver-badge">V1.2.6</span></strong><small>专注 · 记录 · 成长</small></div>
+    <div><strong>My Tomato <span class="ver-badge">V1.3-dev</span></strong><small>专注 · 记录 · 成长</small></div>
   </div>
   <nav class="nav" id="sideNav">
     <button class="active" data-page="home"><span class="ico">⌂</span>首页</button>
@@ -685,7 +715,7 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
     <button data-page="calendar"><span class="ico">▦</span>学习日历</button>
     <button data-page="settings"><span class="ico">⚙</span>设置与备份</button>
   </nav>
-  <div class="side-note">本地离线版 V1.2.6 小修复版<br>数据保存在当前浏览器中。请定期导出 JSON 备份。</div>
+  <div class="side-note">本地离线开发版 V1.3-dev · 第一阶段：P0 修复与补充修订<br>数据保存在当前浏览器中。请定期导出 JSON 备份。</div>
 </aside>
 
 <main class="main">
@@ -1107,6 +1137,10 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
       <input type="file" id="importFile" accept="application/json,.json" hidden>
     </div>
     <div class="settings-row">
+      <div><b>数据版本</b><div class="muted small" id="schemaSummary"></div></div>
+      <button class="secondary" id="restoreMigrateBtn" style="display:none">恢复迁移前数据</button>
+    </div>
+    <div class="settings-row">
       <div><b>当前数据概况</b><div class="muted small" id="dataSummary"></div></div>
       <button class="danger" id="clearData">清空全部数据</button>
     </div>
@@ -1183,7 +1217,14 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 
 <script>
 const KEY = 'myTomato_v1_data';
-const SCHEMA_VERSION = 5; // V1.2.6 任务管理优化（新增 task.content / task.archived）
+const SCHEMA_VERSION = 6; // V1.3：Task / Schedule 分离（新增 schedules 集合、session.scheduleId、timer.scheduleId）
+// 计划时段（Schedule）容量与审计上限：超出即拒绝写入，避免脏数据把界面与存储拖死
+const SCHEDULE_LIMITS = { total: 5000, perTask: 500, perTaskDay: 100 };
+const AUDIT_MAX = 200;
+const MIGRATE_BACKUP_PREFIX = 'myTomato_pre_migrate_v6_';
+const MIGRATE_BACKUP_KEEP = 2;
+const HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+// 注意：HHMM_RE 必须早于 load() 声明——normalizeState → normalizeSchedule 在加载期就会用到（TDZ）
 
 const DEFAULT_SUBJECTS = [
   { id: 'subj_math', name: '高等数学', color: '#FF6B8B', enabled: true, archived: false, builtIn: true },
@@ -1318,6 +1359,7 @@ function createDefaultState() {
   return {
     schemaVersion: SCHEMA_VERSION,
     tasks: [],
+    schedules: [],
     sessions: [],
     subjects: DEFAULT_SUBJECTS.map(s => ({ ...s })),
     settings: { dailyGoal: 4, weeklyGoal: 25, focus: 25, brk: 5, longBreak: 15, longEvery: 4, color: '#355B50', theme: 'library', bg: 'morning_study' },
@@ -1328,7 +1370,8 @@ function createDefaultState() {
 function normalizeState(raw) {
   const base = createDefaultState();
   if (!raw || typeof raw !== 'object') return base;
-  const s = Object.assign(base, raw);
+  // P0-1：先拷贝到新对象，避免 Object.assign(base, raw) 把 base.settings 的默认值引用整个换掉
+  const s = Object.assign({}, base, raw);
   // 任务归一化：旧数据可能没有 content / archived 字段
   // 只补齐缺失字段，绝不改变 id、完成状态、created 等既有数据
   s.tasks = Array.isArray(raw.tasks) ? raw.tasks.map(t => {
@@ -1340,22 +1383,61 @@ function normalizeState(raw) {
     return o;
   }) : [];
   s.sessions = Array.isArray(raw.sessions) ? raw.sessions.map(r => ({ ...r })) : [];
-  s.settings = Object.assign(base.settings, raw.settings || {});
-  if (!Number.isFinite(Number(s.settings.longBreak)) || Number(s.settings.longBreak) < 1) s.settings.longBreak = 15;
-  if (!Number.isFinite(Number(s.settings.longEvery)) || Number(s.settings.longEvery) < 2) s.settings.longEvery = 4;
+  // P0-1：settings 以默认值为底合并，缺失/非法字段一律回落默认值并收敛到合法区间
+  s.settings = Object.assign({}, base.settings, (raw.settings && typeof raw.settings === 'object') ? raw.settings : {});
+  const clampNum = (v, def, min, max) => {
+    // null / 空串 / undefined 视为“没有设置”，回落默认值（Number(null)===0 会把它们误判成 0）
+    if (v === null || v === undefined || v === '') return def;
+    const n = Number(v);
+    if (!Number.isFinite(n)) return def;
+    return Math.min(max, Math.max(min, n));
+  };
+  s.settings.dailyGoal = clampNum(s.settings.dailyGoal, 4, 0.5, 24);
+  s.settings.weeklyGoal = clampNum(s.settings.weeklyGoal, 25, 1, 168);
+  s.settings.focus = Math.round(clampNum(s.settings.focus, 25, 1, 600));
+  s.settings.brk = Math.round(clampNum(s.settings.brk, 5, 1, 90));
+  s.settings.longBreak = Math.round(clampNum(s.settings.longBreak, 15, 1, 120));
+  s.settings.longEvery = Math.round(clampNum(s.settings.longEvery, 4, 2, 10));
   s.settings.bg = normalizeBgKey(s.settings.bg);
 
-  if (!Array.isArray(raw.subjects) || raw.subjects.length === 0) {
+  // P0-2 配套：计时器结构归一，避免旧数据/异常备份产生 NaN 或缺失字段
+  // V1.3：即使 raw.timer 缺失（例如导入了不含 timer 的备份），也构造一个空闲计时器，
+  // 否则 tick()/renderTimer() 会读到 null 而抛错
+  {
+    const focusSec = s.settings.focus * 60;
+    const t = Object.assign({
+      mode: 'pomodoro', phase: 'focus', running: false, startedAt: null,
+      sessionStartAt: null, remaining: focusSec, elapsed: 0, planned: focusSec,
+      taskId: '', subject: '', subjectId: '', pomodoroCount: 0, scheduleId: ''
+    }, (raw.timer && typeof raw.timer === 'object') ? raw.timer : {});
+    t.mode = ['pomodoro', 'countdown', 'stopwatch'].includes(t.mode) ? t.mode : 'pomodoro';
+    t.phase = ['focus', 'break', 'longBreak'].includes(t.phase) ? t.phase : 'focus';
+    t.running = !!t.running;
+    t.remaining = clampNum(t.remaining, focusSec, 0, 86400);
+    t.planned = clampNum(t.planned, focusSec, 0, 86400);
+    t.elapsed = clampNum(t.elapsed, 0, 0, 86400 * 30);
+    t.pomodoroCount = Math.round(clampNum(t.pomodoroCount, 0, 0, 999));
+    if (typeof t.scheduleId !== 'string') t.scheduleId = '';
+    if (t.running && !Number.isFinite(Number(t.startedAt))) t.running = false;
+    s.timer = t;
+  }
+
+  if (!Array.isArray(raw.subjects)) {
+    // 完全没有科目字段（极旧备份 / 新建）：沿用内置科目
     s.subjects = DEFAULT_SUBJECTS.map(x => ({ ...x }));
   } else {
-    s.subjects = raw.subjects.map(x => ({
-      id: x.id || uid('subj'),
-      name: String(x.name || '未命名').trim() || '未命名',
-      color: x.color || '#94A3B8',
-      enabled: x.enabled !== false,
-      archived: !!x.archived,
-      builtIn: !!x.builtIn
-    }));
+    // 有 subjects 就必须按原样归一：空数组保持为空，缺 id 绝不生成随机 id（交给 validateState 拒绝）
+    s.subjects = raw.subjects.map(x => {
+      const o = (x && typeof x === 'object' && !Array.isArray(x)) ? { ...x } : {};
+      // 只把 undefined/null 补成空串；数字等非字符串原样保留，交给 validateState 拒绝（不做类型强转）
+      if (o.id === undefined || o.id === null) o.id = '';
+      if (o.name === undefined || o.name === null) o.name = '';
+      if (typeof o.color !== 'string' || !o.color) o.color = '#94A3B8';
+      o.enabled = o.enabled !== false;
+      o.archived = !!o.archived;
+      o.builtIn = !!o.builtIn;
+      return o;
+    });
   }
 
   // 确保任务与记录尽量绑定 subjectId
@@ -1368,40 +1450,1965 @@ function normalizeState(raw) {
       if (!isNaN(endMs)) r.startedAt = new Date(endMs - (Number(r.minutes) || 0) * 60000).toISOString();
     }
   });
+  // ===== V1.3 / schema v6：独立计划时段集合 + Session / timer 关联字段 =====
+  // 计划字段一律不写进 Task；schedules 缺失时按空集合处理，绝不从任务 due / estimate 推断生成
+  s.schedules = Array.isArray(raw.schedules) ? raw.schedules.map(normalizeSchedule).filter(Boolean) : [];
+  s.sessions.forEach(r => { if (typeof r.scheduleId !== 'string') r.scheduleId = ''; });
+  if (s.timer && typeof s.timer.scheduleId !== 'string') s.timer.scheduleId = '';
+  // 计划的任务快照只补空值，不覆盖已有快照（任务改名/删除后历史仍取快照）
+  s.schedules.forEach(sc => {
+    const task = s.tasks.find(t => t.id === sc.taskId);
+    if (task) {
+      if (!sc.taskName) sc.taskName = task.name || '';
+      if (!sc.subject) sc.subject = task.subject || '';
+      if (!sc.subjectId) sc.subjectId = task.subjectId || '';
+    }
+  });
+
   s.schemaVersion = SCHEMA_VERSION;
   return s;
 }
 
-function load() {
+/* ========== P0-4：本地数据损坏保护 ========== */
+let loadFailure = null;
+const RESCUE_KEY_PREFIX = 'myTomato_v1_data_rescue_';
+// 本次启动的数据版本与迁移结果（设置页展示，供排查使用）
+let migrationReport = { fromVersion: null, migrated: false, backupKey: '', at: '', error: '', warnings: [] };
+
+let rescueCopyFailed = false;
+/* 救援副本：唯一键（时间戳+随机后缀）→ 写入 → 逐字节回读验证 → 成功后才清理旧副本 */
+function createRescueCopy(rawStr) {
+  if (!rawStr) return false;
   try {
-    const rawStr = localStorage.getItem(KEY);
-    if (!rawStr) return createDefaultState();
-    return normalizeState(JSON.parse(rawStr));
-  } catch (e) {
-    return createDefaultState();
+    const mk = () => RESCUE_KEY_PREFIX + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+    let key = mk(), guard = 0;
+    while (localStorage.getItem(key) !== null && guard < 20) { guard++; key = mk(); }
+    localStorage.setItem(key, rawStr);
+    // 回读验证：写不进去（配额/被禁用）就绝不能当成“已备份”
+    if ((localStorage.getItem(key) || '') !== rawStr) {
+      try { localStorage.removeItem(key); } catch (_) {}
+      rescueCopyFailed = true;
+      return false;
+    }
+    // 只有本次写入确认成功后才清理旧副本（保留含本次在内的最近 3 份）
+    const rescueKeys = Object.keys(localStorage).filter(k => k.indexOf(RESCUE_KEY_PREFIX) === 0).sort();
+    rescueKeys.slice(0, Math.max(0, rescueKeys.length - 3)).forEach(k => { try { localStorage.removeItem(k); } catch (_) {} });
+    rescueCopyFailed = false;
+    return true;
+  } catch (_) {
+    rescueCopyFailed = true;
+    return false;
   }
 }
 
-const state = load();
-// V1.2.6：归一化结果一次性写回（旧 bg 键 / 旧 schema / 旧任务缺 content 或 archived）
-// 只补默认值，不删除、不重排任何既有数据；写回内容 = 归一化后的 state
-try {
-  const rawCheck = localStorage.getItem(KEY);
-  if (rawCheck) {
-    const parsed = JSON.parse(rawCheck);
-    const tasksNeedingMigrate = !Array.isArray(parsed && parsed.tasks) || (parsed.tasks || []).some(t =>
-      !t || typeof t.content !== 'string' || typeof t.archived !== 'boolean');
-    const needsWrite = !parsed || !parsed.settings || parsed.settings.bg !== state.settings.bg
-      || parsed.schemaVersion !== SCHEMA_VERSION || tasksNeedingMigrate;
-    if (needsWrite) localStorage.setItem(KEY, JSON.stringify(state));
+/* r9（P2-2）：破坏性操作（清空主数据）前，先把“磁盘上真实存在的那份”另存为救援副本。
+   保护态里界面展示的是 loadFailure.raw，它可能与磁盘主 KEY 不是同一份；
+   绝不能因为界面显示的是旧 raw，就把磁盘上可能存在的新数据当作不存在。
+   返回 ok=false 时调用方必须放弃删除（宁可不删，也不能删掉唯一可恢复数据）。 */
+function preserveDiskMainCopy() {
+  const cur = readMainValue();
+  if (!cur.ok) return { ok: false, reason: 'read_failed', size: 0 };
+  if (!cur.value) return { ok: true, empty: true, size: 0 };
+  const saved = createRescueCopy(cur.value);
+  return { ok: saved, empty: false, size: cur.value.length };
+}
+
+/* 进入保护态：不写盘、不覆盖用户数据；原始字符串保留在内存供下载 */
+function enterLoadFailure(rawStr, message, kind, rescue, reason) {
+  const copyOk = rescue ? createRescueCopy(rawStr) : false;
+  const rescueFailed = !!(rescue && rawStr && !copyOk);
+  const msg = rescueFailed ? message + '（救援副本写入失败，请立即下载原始数据）' : message;
+  // r7：只读记录“当前磁盘主 KEY 是什么”，用于在保护态里区分
+  //     ①保护态保存的数据（raw）②磁盘主 KEY（diskRaw）③恢复操作将使用的来源。
+  //     只读取，不写入、不归一化、不修改任何保护条件。
+  let diskRaw = '';
+  let diskReadOk = true;
+  try { diskRaw = localStorage.getItem(KEY) || ''; }
+  catch (_) { diskReadOk = false; }
+  loadFailure = {
+    error: msg,
+    message: msg,
+    kind: kind || 'corrupt',
+    // r7：保护态分类（只用于区分原因与文案，不参与任何安全判定）
+    reason: reason || 'data-corrupt',
+    raw: rawStr || '',
+    diskRaw,
+    diskReadOk,
+    recovery: null,
+    rescueFailed,
+    at: new Date().toISOString()
+  };
+  // 保护态下不得让上一份数据的告警被误认为“当前数据”的提示：只清内存，不写盘、不动报告与救援副本
+  try { window.__mtWarnings = []; } catch (_) {}
+  try { refreshRescueBanner(); } catch (_) {}
+  return createDefaultState();
+}
+
+/* ========== V1.3 / schema v6：版本识别、迁移、回读校验、失败回滚 ========== */
+function detectVersion(parsed) {
+  const v = parsed && parsed.schemaVersion;
+  if (typeof v !== 'number' || !Number.isInteger(v)) return null;
+  return v;
+}
+
+/* v5 → v6：只做结构升级与字段补齐，纯函数、不使用当前时间/随机数，保证同输入同输出 */
+function migrateV5toV6(parsed) {
+  const next = JSON.parse(JSON.stringify(parsed));
+  // 不生成任何 Schedule：计划必须由用户在 V1.3 里显式创建
+  if (Array.isArray(next.schedules) && next.schedules.length) {
+    // v5 里本不该有计划；若已存在，说明这不是可安全迁移的 v5，交给上层进入保护态
+    throw new Error('v5 数据中已存在计划时段，无法安全迁移');
   }
-} catch (e) {}
+  next.schedules = [];
+  // 科目 id 必须确定性：缺 id 时按序号生成稳定 id（绝不使用随机数/时间），已有 id 一律不改
+  const used = new Set((Array.isArray(next.subjects) ? next.subjects : [])
+    .map(x => (x && typeof x.id === 'string') ? x.id : '').filter(Boolean));
+  // v5 里 subjects 为空数组时沿用内置科目（与旧行为一致；v6 的空数组不做此补全）
+  const v5Subjects = (Array.isArray(next.subjects) && next.subjects.length)
+    ? next.subjects
+    : DEFAULT_SUBJECTS.map(x => ({ ...x }));
+  next.subjects = v5Subjects.map((x, i) => {
+    const o = (x && typeof x === 'object') ? { ...x } : {};
+    if (typeof o.id !== 'string' || !o.id) {
+      let id = 'subj_legacy_' + i;
+      let n = i + 1;
+      while (used.has(id)) { id = 'subj_legacy_' + i + '_' + n; n++; }
+      o.id = id;
+      used.add(id);
+    }
+    return o;
+  });
+  next.sessions = (next.sessions || []).map(r => {
+    const o = (r && typeof r === 'object') ? { ...r } : {};
+    // 旧记录一律补空关联，绝不猜测它属于哪个计划
+    if (typeof o.scheduleId !== 'string') o.scheduleId = '';
+    return o;
+  });
+  if (next.timer && typeof next.timer === 'object') {
+    if (typeof next.timer.scheduleId !== 'string') next.timer.scheduleId = '';
+  }
+  next.schemaVersion = SCHEMA_VERSION;
+  const normalized = normalizeState(next);
+  normalized.schemaVersion = SCHEMA_VERSION;
+  return normalized;
+}
+
+/* 迁移前后逐字段比对：任务、记录、科目、设置都必须与迁移前一致（允许归一化补空值） */
+function compareMigration(oldP, next) {
+  const diffs = [];
+  const allowFill = { subjectId: true, startedAt: true, scheduleId: true, content: true, archived: true };
+  if (next.schemaVersion !== SCHEMA_VERSION) diffs.push('schemaVersion 未升级');
+  if (!Array.isArray(next.schedules)) diffs.push('schedules 不是数组');
+  else if (next.schedules.length) diffs.push('v5 迁移不应生成任何计划时段');
+
+  const ot = Array.isArray(oldP.tasks) ? oldP.tasks : [];
+  const nt = Array.isArray(next.tasks) ? next.tasks : [];
+  if (ot.length !== nt.length) diffs.push(`任务数量由 ${ot.length} 变为 ${nt.length}`);
+  for (let i = 0; i < Math.min(ot.length, nt.length); i++) {
+    const a = ot[i] || {}, b = nt[i] || {};
+    Object.keys(a).forEach(k => {
+      if (allowFill[k] && (a[k] === undefined || a[k] === null || a[k] === '')) return;
+      if ((k === 'done' || k === 'archived') && !!a[k] === !!b[k]) return;
+      if (JSON.stringify(a[k]) !== JSON.stringify(b[k])) diffs.push(`任务 ${a.id || i} 的字段 ${k} 被改变`);
+    });
+  }
+
+  const os = Array.isArray(oldP.sessions) ? oldP.sessions : [];
+  const ns = Array.isArray(next.sessions) ? next.sessions : [];
+  if (os.length !== ns.length) diffs.push(`专注记录数量由 ${os.length} 变为 ${ns.length}`);
+  for (let i = 0; i < Math.min(os.length, ns.length); i++) {
+    const a = os[i] || {}, b = ns[i] || {};
+    Object.keys(a).forEach(k => {
+      if (allowFill[k] && (a[k] === undefined || a[k] === null || a[k] === '')) return;
+      if (JSON.stringify(a[k]) !== JSON.stringify(b[k])) diffs.push(`记录 ${a.id || i} 的字段 ${k} 被改变`);
+    });
+    if (typeof b.scheduleId !== 'string') diffs.push(`记录 ${a.id || i} 缺少 scheduleId`);
+  }
+
+  const osub = Array.isArray(oldP.subjects) ? oldP.subjects : [];
+  const nsub = Array.isArray(next.subjects) ? next.subjects : [];
+  // 旧文件没有科目库（空数组/缺字段）时，归一化会补上内置科目，这是预期行为，不算数据被改
+  if (osub.length && osub.length !== nsub.length) diffs.push('科目数量发生变化');
+  if (osub.length) {
+    for (let i = 0; i < Math.min(osub.length, nsub.length); i++) {
+      const a = osub[i] || {}, b = nsub[i] || {};
+      ['id', 'name', 'color', 'enabled', 'archived', 'builtIn'].forEach(k => {
+        if (a[k] !== undefined && JSON.stringify(a[k]) !== JSON.stringify(b[k])) diffs.push(`科目 ${a.id || i} 的字段 ${k} 被改变`);
+      });
+    }
+  }
+
+  // 设置：原本合法的数值不允许被改动；只有越界/非法值才会被归一化
+  const os2 = oldP.settings || {}, ns2 = next.settings || {};
+  const ranges = { dailyGoal: [0.5, 24], weeklyGoal: [1, 168], focus: [1, 600], brk: [1, 90], longBreak: [1, 120], longEvery: [2, 10] };
+  Object.keys(ranges).forEach(k => {
+    if (os2[k] === undefined) return;
+    const v = Number(os2[k]);
+    const [min, max] = ranges[k];
+    if (Number.isFinite(v) && v >= min && v <= max && Number(ns2[k]) !== v) diffs.push(`设置 ${k} 被改变`);
+  });
+  if (os2.theme !== undefined && os2.theme !== ns2.theme) diffs.push('设置 theme 被改变');
+  if (os2.color !== undefined && os2.color !== ns2.color) diffs.push('设置 color 被改变');
+
+  if (oldP.timer && typeof oldP.timer === 'object') {
+    const a = oldP.timer, b = next.timer || {};
+    Object.keys(a).forEach(k => {
+      if (allowFill[k] && (a[k] === undefined || a[k] === null || a[k] === '')) return;
+      if (JSON.stringify(a[k]) !== JSON.stringify(b[k])) diffs.push(`计时器字段 ${k} 被改变`);
+    });
+  }
+  return diffs;
+}
+
+/* 结构校验：返回 { ok, errors, warnings }；错误=阻断写入，警告=仅提示 */
+function validateState(obj) {
+  const errors = [], warnings = [];
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { ok: false, errors: ['state 不是对象'], warnings };
+  if (obj.schemaVersion !== SCHEMA_VERSION) errors.push(`schemaVersion 不是 ${SCHEMA_VERSION}`);
+  ['tasks', 'sessions', 'subjects', 'schedules'].forEach(k => {
+    if (!Array.isArray(obj[k])) errors.push(`${k} 不是数组`);
+  });
+  if (errors.length) return { ok: false, errors, warnings };
+
+  const checkIds = (arr, label) => {
+    const seen = new Set();
+    arr.forEach((x, i) => {
+      const id = x && x.id;
+      if (!id || typeof id !== 'string') { errors.push(`${label}第 ${i + 1} 项缺少 id`); return; }
+      if (seen.has(id)) errors.push(`${label} id 重复：${id}`);
+      seen.add(id);
+    });
+  };
+  checkIds(obj.tasks, '任务');
+  checkIds(obj.sessions, '记录');
+  checkIds(obj.schedules, '计划');
+  // 科目：必须是对象数组，每项有非空字符串 id 且唯一，name 必须有内容；
+  // 缺 id 一律拒绝（v6 不允许静默生成 id），v5 的确定性补 id 由 migrateV5toV6 负责
+  {
+    const seenSub = new Set();
+    obj.subjects.forEach((x, i) => {
+      if (!x || typeof x !== 'object' || Array.isArray(x)) { errors.push(`科目第 ${i + 1} 项不是对象`); return; }
+      if (typeof x.id !== 'string' || !x.id) { errors.push(`科目第 ${i + 1} 项缺少 id 或 id 不是字符串`); return; }
+      if (seenSub.has(x.id)) errors.push(`科目 id 重复：${x.id}`);
+      seenSub.add(x.id);
+      if (typeof x.name !== 'string' || !x.name.trim()) errors.push(`科目 ${x.id} 缺少名称`);
+    });
+  }
+
+  obj.schedules.forEach(s => {
+    const errs = validateScheduleRecord(s, obj, warnings);
+    errs.forEach(e => errors.push(`计划 ${s && s.id ? s.id : '(无 id)'}: ${e}`));
+  });
+
+  obj.sessions.forEach(r => {
+    if (typeof r.scheduleId !== 'string') { errors.push(`记录 ${r.id}: scheduleId 不是字符串`); return; }
+    if (!r.scheduleId) return;
+    const sch = obj.schedules.find(x => x.id === r.scheduleId);
+    // 与 validateRawState 统一口径：指向存在的计划时任务必须一致（硬错误）；计划已删除只留 warning（历史悬空）
+    if (!sch) warnings.push(`记录 ${r.id} 关联的计划 ${r.scheduleId} 已不存在`);
+    else if ((sch.taskId || '') !== (r.taskId || '')) errors.push(`记录 ${r.id} 与计划 ${sch.id} 的任务不一致`);
+  });
+  if (obj.timer && typeof obj.timer === 'object' && typeof obj.timer.scheduleId !== 'string') {
+    errors.push('timer.scheduleId 不是字符串');
+  }
+  return { ok: errors.length === 0, errors, warnings };
+}
+
+/**
+ * 原始结构严格校验：只用于“从本地存储 / 文件 / 备份进入的原始 JSON”，必须在 normalizeState 之前执行。
+ * 为什么必须先校验：normalizeState 会补默认值并收敛类型（subjects 缺键补内置、scheduleId 补空串、
+ * 由 endedAt 反推 startedAt、Task name 走 String()、done/archived 走 !!、计划字段走 str()），
+ * 先归一化再校验等于用“补出来的合法值”给自己判卷，非法 v6 会被静默改写后“通过”。
+ * 与 validateState 的分工：本函数只报错不修数据；允许缺省的只有 timer 整体（缺失=空闲默认）与
+ * timer.subjectId（freshTimer 不写该字段，归一化才补），其余字段一律按真实 Schema 要求类型/存在性。
+ */
+function validateRawState(obj) {
+  const errors = [], warnings = [];
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { ok: false, errors: ['state 不是对象'], warnings };
+  if (obj.schemaVersion !== SCHEMA_VERSION) errors.push(`schemaVersion 不是 ${SCHEMA_VERSION}`);
+  ['tasks', 'sessions', 'subjects', 'schedules'].forEach(k => {
+    if (!Array.isArray(obj[k])) errors.push(`${k} 不是数组`);
+  });
+  if (errors.length) return { ok: false, errors, warnings };
+
+  const isPlain = v => !!v && typeof v === 'object' && !Array.isArray(v);
+  const isText = v => typeof v === 'string';
+  const isBool = v => v === true || v === false;
+  const isNum = v => typeof v === 'number' && Number.isFinite(v);
+  const timeMs = v => (isText(v) && v.trim() && !isNaN(new Date(v).getTime())) ? new Date(v).getTime() : NaN;
+  const seen = new Set();
+  const uniq = (id, label) => {
+    const k = label + '|' + id;
+    if (seen.has(k)) errors.push(`${label} id 重复：${id}`);
+    seen.add(k);
+  };
+
+  /* ---- Task：12 个字段按真实 Schema 要求类型，绝不用 String() / !! 掩盖 ---- */
+  obj.tasks.forEach((t, i) => {
+    const at = `任务第 ${i + 1} 项`;
+    if (!isPlain(t)) { errors.push(`${at}不是对象`); return; }
+    if (!isText(t.id) || !t.id) { errors.push(`${at}缺少 id 或 id 不是字符串`); return; }
+    uniq(t.id, '任务');
+    if (!isText(t.name)) errors.push(`任务 ${t.id} 的 name 不是字符串`);
+    if (!isText(t.content)) errors.push(`任务 ${t.id} 的 content 不是字符串`);
+    if (!isText(t.subject)) errors.push(`任务 ${t.id} 的 subject 不是字符串`);
+    if (!isText(t.subjectId)) errors.push(`任务 ${t.id} 的 subjectId 不是字符串`);
+    if (!isText(t.priority)) errors.push(`任务 ${t.id} 的 priority 不是字符串`);
+    if (!isText(t.due)) errors.push(`任务 ${t.id} 的 due 不是字符串`);
+    if (!isNum(t.estimate)) errors.push(`任务 ${t.id} 的 estimate 不是有限数字`);
+    if (!isBool(t.done)) errors.push(`任务 ${t.id} 的 done 不是布尔值`);
+    if (!isBool(t.archived)) errors.push(`任务 ${t.id} 的 archived 不是布尔值`);
+    if (!(t.completed === null || isText(t.completed))) errors.push(`任务 ${t.id} 的 completed 只能是 null 或字符串`);
+    if (!isText(t.created)) errors.push(`任务 ${t.id} 的 created 不是字符串`);
+  });
+
+  /* ---- Subject：id/name/color + 三个布尔字段都必须自带，缺失不许用默认值补 ---- */
+  {
+    const seenSub = new Set();
+    obj.subjects.forEach((x, i) => {
+      const at = `科目第 ${i + 1} 项`;
+      if (!isPlain(x)) { errors.push(`${at}不是对象`); return; }
+      if (!isText(x.id) || !x.id) { errors.push(`${at}缺少 id 或 id 不是字符串`); return; }
+      if (seenSub.has(x.id)) errors.push(`科目 id 重复：${x.id}`);
+      seenSub.add(x.id);
+      if (!isText(x.name) || !x.name.trim()) errors.push(`科目 ${x.id} 缺少名称`);
+      if (!isText(x.color) || !x.color) errors.push(`科目 ${x.id} 的 color 不是非空字符串`);
+      if (!isBool(x.enabled)) errors.push(`科目 ${x.id} 的 enabled 不是布尔值`);
+      if (!isBool(x.archived)) errors.push(`科目 ${x.id} 的 archived 不是布尔值`);
+      if (!isBool(x.builtIn)) errors.push(`科目 ${x.id} 的 builtIn 不是布尔值`);
+    });
+  }
+
+  /* ---- Session：实际记录字段只读，不允许“由 endedAt 反推 startedAt”之类改写 ---- */
+  obj.sessions.forEach((r, i) => {
+    const at = `记录第 ${i + 1} 项`;
+    if (!isPlain(r)) { errors.push(`${at}不是对象`); return; }
+    if (!isText(r.id) || !r.id) { errors.push(`${at}缺少 id 或 id 不是字符串`); return; }
+    uniq(r.id, '记录');
+    if (!isValidDateStr(r.date)) errors.push(`记录 ${r.id} 的 date 不是合法本地日期`);
+    if (!isNum(r.minutes) || r.minutes <= 0) errors.push(`记录 ${r.id} 的 minutes 不是正数`);
+    if (!isText(r.mode) || !r.mode) errors.push(`记录 ${r.id} 的 mode 不是非空字符串`);
+    ['taskId', 'subject', 'subjectId', 'taskName'].forEach(k => {
+      if (!isText(r[k])) errors.push(`记录 ${r.id} 的 ${k} 不是字符串`);
+    });
+    if (!isBool(r.isManual)) errors.push(`记录 ${r.id} 的 isManual 不是布尔值`);
+    if (isNaN(timeMs(r.createdAt))) errors.push(`记录 ${r.id} 的 createdAt 缺失或不是合法时间`);
+    if (!isText(r.scheduleId)) errors.push(`记录 ${r.id} 缺少 scheduleId 或不是字符串`);
+    const sMs = timeMs(r.startedAt), eMs = timeMs(r.endedAt);
+    if (isNaN(sMs)) errors.push(`记录 ${r.id} 的 startedAt 缺失或不是合法时间`);
+    if (isNaN(eMs)) errors.push(`记录 ${r.id} 的 endedAt 缺失或不是合法时间`);
+    if (!isNaN(sMs) && !isNaN(eMs) && sMs > eMs) errors.push(`记录 ${r.id} 的 startedAt 晚于 endedAt`);
+    if (isText(r.scheduleId) && r.scheduleId) {
+      // 关联指向的计划存在时，任务必须一致（跨任务错绑=错误）；计划已被删除则只留 warning（历史数据）
+      const sch = obj.schedules.find(x => x && x.id === r.scheduleId);
+      if (sch && (sch.taskId || '') !== (r.taskId || '')) errors.push(`记录 ${r.id} 与计划 ${sch.id} 的任务不一致`);
+    }
+  });
+
+  /* ---- Schedule：单条规则沿用 validateScheduleRecord，另禁止靠归一化补字段/收敛类型 ---- */
+  obj.schedules.forEach((s, i) => {
+    const at = `计划第 ${i + 1} 项`;
+    if (!isPlain(s)) { errors.push(`${at}不是对象`); return; }
+    if (!isText(s.id) || !s.id) { errors.push(`${at}缺少 id 或 id 不是字符串`); return; }
+    uniq(s.id, '计划');
+    validateScheduleRecord(s, obj, warnings).forEach(e => errors.push(`计划 ${s.id}: ${e}`));
+    ['taskName', 'subject', 'subjectId', 'startTime', 'endTime', 'note', 'doneVia', 'doneBySessionId', 'closedBy', 'cancelReason'].forEach(k => {
+      if (!isText(s[k])) errors.push(`计划 ${s.id} 的 ${k} 不是字符串`);
+    });
+    if (!isBool(s.orphaned)) errors.push(`计划 ${s.id} 的 orphaned 不是布尔值`);
+    if (!isBool(s.staleAutoDone)) errors.push(`计划 ${s.id} 的 staleAutoDone 不是布尔值`);
+    if (!(s.doneAt === null || !isNaN(timeMs(s.doneAt)))) errors.push(`计划 ${s.id} 的 doneAt 只能是 null 或合法时间`);
+    if (!(s.closedAt === null || !isNaN(timeMs(s.closedAt)))) errors.push(`计划 ${s.id} 的 closedAt 只能是 null 或合法时间`);
+  });
+
+  /* ---- timer：出现即按实际 Schema 严格检查；整体缺失=空闲默认，subjectId 允许缺失 ---- */
+  if (obj.timer !== undefined && obj.timer !== null) {
+    const t = obj.timer;
+    if (!isPlain(t)) errors.push('timer 不是对象');
+    else {
+      if (!['pomodoro', 'countdown', 'stopwatch'].includes(t.mode)) errors.push('timer.mode 非法');
+      if (!['focus', 'break', 'longBreak'].includes(t.phase)) errors.push('timer.phase 非法');
+      if (!isBool(t.running)) errors.push('timer.running 不是布尔值');
+      if (!(t.startedAt === null || isNum(t.startedAt))) errors.push('timer.startedAt 只能是 null 或数字');
+      if (!(t.sessionStartAt === null || isNum(t.sessionStartAt))) errors.push('timer.sessionStartAt 只能是 null 或数字');
+      ['remaining', 'planned', 'elapsed', 'pomodoroCount'].forEach(k => {
+        if (!isNum(t[k]) || t[k] < 0) errors.push(`timer.${k} 不是非负数字`);
+      });
+      ['taskId', 'subject', 'scheduleId'].forEach(k => {
+        if (!isText(t[k])) errors.push(`timer.${k} 不是字符串`);
+      });
+      if (t.subjectId !== undefined && !isText(t.subjectId)) errors.push('timer.subjectId 不是字符串');
+    }
+  }
+
+  return { ok: errors.length === 0, errors, warnings };
+}
+
+/* 迁移产物写盘前必须满足严格原始校验：否则这次迁移会让“下一次加载”进保护态，等于自锁 */
+function assertRawCompliant(st, label) {
+  const r = validateRawState(st);
+  if (!r.ok) throw new Error((label || '数据') + '未通过严格结构校验：' + r.errors.slice(0, 3).join('；'));
+}
+
+function buildMigrateBackupKey(nowMs) {
+  const d = new Date(Number.isFinite(nowMs) ? nowMs : Date.now());
+  const p = n => String(n).padStart(2, '0');
+  const base = MIGRATE_BACKUP_PREFIX
+    + `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-`
+    + `${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}${String(d.getMilliseconds()).padStart(3, '0')}`;
+  let key = base;
+  try {
+    let guard = 0;
+    while (localStorage.getItem(key) !== null && guard < 50) {
+      guard++;
+      key = base + '_' + Math.random().toString(36).slice(2, 6);
+    }
+  } catch (_) {}
+  return key;
+}
+
+/* r9（P1-1）：读取主 KEY 的当前字节（null 归一为空串），供“归属校验”使用 */
+function readMainValue() {
+  try {
+    const v = localStorage.getItem(KEY);
+    return { ok: true, value: v === null ? '' : v };
+  } catch (e) { return { ok: false, error: (e && e.message) || String(e) }; }
+}
+/* r9（P1-1）：迁移路径的“写回 PREV 前归属校验”，与 commitTransaction 的 belongsToTxn 同构。
+   只有磁盘当前仍是本次迁移的原始串（写入失败场景）或本事务刚写入的 next（回读/校验失败场景）才允许写回；
+   否则说明主数据已被其他写入改变，禁止覆盖，交由上层按并发冲突进保护态。
+   注意：localStorage 没有跨标签页原子 CAS，这里是“读→比对→写”，窗口客观存在（见未解决问题清单）。 */
+function rollbackRaw(rawStr, expectedNext) {
+  const expected = (typeof expectedNext === 'string') ? expectedNext : '';
+  const cur = readMainValue();
+  if (!cur.ok) return { restored: false, conflict: true, reason: 'read_failed', diskRaw: '' };
+  if (cur.value !== rawStr && cur.value !== expected) {
+    return { restored: false, conflict: true, reason: 'not_owner', diskRaw: cur.value };
+  }
+  try { localStorage.setItem(KEY, rawStr); }
+  catch (_) { return { restored: false, conflict: false, reason: 'write_failed', diskRaw: cur.value }; }
+  const back = readMainValue();
+  if (!back.ok) return { restored: false, conflict: false, reason: 'readback_failed', diskRaw: cur.value };
+  return { restored: back.value === rawStr, conflict: false, reason: back.value === rawStr ? '' : 'readback_mismatch', diskRaw: back.value };
+}
+
+function pruneMigrateBackups() {
+  try {
+    const keys = Object.keys(localStorage).filter(k => k.indexOf(MIGRATE_BACKUP_PREFIX) === 0).sort();
+    keys.slice(0, Math.max(0, keys.length - MIGRATE_BACKUP_KEEP)).forEach(k => localStorage.removeItem(k));
+  } catch (_) {}
+}
+
+/**
+ * 备份 → 写入 v6 → 回读校验；任一步失败逐字节回滚原始数据。
+ * 返回 { ok, phase, error, backupKey, restored }
+ * opts.faultAt: 'backup' | 'write' | 'verify'（仅测试注入，正常启动不传）
+ */
+function persistMigrationV6(rawStr, next, opts = {}) {
+  // r9（P1-1）：新增 conflict（归属冲突）与 diskRaw（冲突时的磁盘实际字节），供上层分类
+  const result = { ok: false, phase: 'backup', error: '', backupKey: '', restored: false, conflict: false, diskRaw: '' };
+  let nextRaw = '';
+  try { nextRaw = opts.nextRaw || JSON.stringify(next); }
+  catch (e) { result.error = '待写入数据无法序列化：' + ((e && e.message) || e); return result; }
+
+  const backupKey = opts.backupKey || buildMigrateBackupKey(Date.now());
+  result.backupKey = backupKey;
+
+  if (opts.faultAt === 'backup') { result.error = '测试注入：迁移前备份失败'; return result; }
+  let backedUp = false;
+  try {
+    localStorage.setItem(backupKey, rawStr);
+    // 写前确认备份完整：内容必须与原始字符串完全一致
+    backedUp = (localStorage.getItem(backupKey) || '') === rawStr;
+  } catch (e) { backedUp = false; }
+  if (!backedUp) {
+    result.error = '迁移前备份失败（本地存储空间不足或被禁用）';
+    return result;
+  }
+
+  result.phase = 'write';
+  if (opts.faultAt === 'write') {
+    // 模拟写入失败：主 key 尚未改动，无需回滚
+    result.error = '测试注入：写入阶段失败';
+    return result;
+  }
+  // r9（P1-1）：写前归属校验（等效 belongsToTxn）——磁盘必须仍是本次迁移读取到的原始串，
+  // 否则说明其他标签页已改写主数据，禁止写入，保留磁盘当前字节并按并发冲突处理。
+  const preOwn = readMainValue();
+  if (!preOwn.ok) {
+    result.error = '迁移前重读主数据失败：' + (preOwn.error || '');
+    result.conflict = true;
+    result.diskRaw = '';
+    return result;
+  }
+  if (preOwn.value !== rawStr) {
+    result.error = '主数据已被其他标签页修改，已中止迁移（未写入任何数据）';
+    result.conflict = true;
+    result.diskRaw = preOwn.value;
+    return result;
+  }
+  try { localStorage.setItem(KEY, nextRaw); }
+  catch (e) {
+    result.error = '写入失败：' + ((e && e.message) || e);
+    const rb = rollbackRaw(rawStr, nextRaw);
+    result.restored = rb.restored;
+    result.conflict = !!rb.conflict;
+    result.diskRaw = rb.diskRaw;
+    result.rollbackReason = rb.reason;
+    return result;
+  }
+
+  result.phase = 'verify';
+  if (opts.faultAt === 'verify') {
+    result.error = '测试注入：回读校验失败';
+    const rb = rollbackRaw(rawStr, nextRaw);
+    result.restored = rb.restored;
+    result.conflict = !!rb.conflict;
+    result.diskRaw = rb.diskRaw;
+    result.rollbackReason = rb.reason;
+    return result;
+  }
+  let readBack = '';
+  try { readBack = localStorage.getItem(KEY) || ''; } catch (_) {}
+  let readErr = '';
+  if (readBack !== nextRaw) readErr = '回读内容与写入内容不一致';
+  else {
+    try {
+      const rv = validateState(JSON.parse(readBack));
+      if (!rv.ok) readErr = '回读结构校验失败：' + rv.errors.slice(0, 3).join('；');
+    } catch (e) { readErr = '回读解析失败：' + ((e && e.message) || e); }
+  }
+  if (readErr) {
+    result.error = readErr;
+    const rb = rollbackRaw(rawStr, nextRaw);
+    result.restored = rb.restored;
+    result.conflict = !!rb.conflict;
+    result.diskRaw = rb.diskRaw;
+    result.rollbackReason = rb.reason;
+    return result;
+  }
+  result.ok = true;
+  result.phase = 'done';
+  return result;
+}
+
+/* R-33 闭包授权与事务状态机（myTomato_txn_state）：
+   四种清理原语（clearWriting / clearCommitted / clearWritingAfterLoad / clearCommittedAfterLoad）
+   均封闭在模块闭包内，由 D / R / L / R_load 四个独立 Symbol 凭据隔离，外部业务函数无法伪造。 */
+const __mtTxnModule = (() => {
+  const TXN_KEY = 'myTomato_txn_state';
+  const AUTH_D = Symbol('auth:D');
+  const AUTH_R = Symbol('auth:R');
+  const AUTH_L = Symbol('auth:L');
+  const AUTH_R_LOAD = Symbol('auth:R_load');
+  // r7：迁移恢复专用凭据（M）。只用于清理“已被证据链证明陈旧”的 committed 标记。
+  const AUTH_M = Symbol('auth:M');
+
+  function digestRaw(str) {
+    const s = String(str || '');
+    let h1 = 0x811c9dc5;
+    let h2 = 0x01000193;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      h1 ^= c;
+      h1 = Math.imul(h1, 0x01000193) >>> 0;
+      h2 = (Math.imul(h2, 31) + c + i) >>> 0;
+    }
+    return h1.toString(16).padStart(8, '0') + ':' + h2.toString(16).padStart(8, '0');
+  }
+
+  function readTxnRaw() {
+    try {
+      return { ok: true, value: localStorage.getItem(TXN_KEY) };
+    } catch (e) {
+      return { ok: false, error: (e && e.message) || String(e) };
+    }
+  }
+
+  function parseTxnMarker() {
+    const r = readTxnRaw();
+    if (!r.ok) return { kind: 'read_error', error: r.error, marker: null };
+    if (r.value === null || r.value === '') return { kind: 'absent', marker: null };
+    try {
+      const m = JSON.parse(r.value);
+      if (!m || typeof m !== 'object' || typeof m.txnId !== 'string' || typeof m.phase !== 'string') {
+        return { kind: 'malformed', error: '事务标记结构损坏', marker: null };
+      }
+      return { kind: 'ok', marker: m, raw: r.value };
+    } catch (e) {
+      return { kind: 'malformed', error: '事务标记 JSON 解析失败', marker: null };
+    }
+  }
+
+  function snapshotMatchesExpected(actual, expected) {
+    if (!actual || !expected) return false;
+    const fields = ['txnId', 'phase', 'prevHash', 'prevLen', 'nextHash', 'nextLen'];
+    for (let i = 0; i < fields.length; i++) {
+      const k = fields[i];
+      if (actual[k] !== expected[k]) return false;
+    }
+    return true;
+  }
+
+  function casRemoveMarker(expectedPhase, expectedSnapshot, token, expectedToken) {
+    if (token !== expectedToken) return { ok: false, reason: 'unauthorized' };
+    if (!expectedSnapshot || expectedSnapshot.phase !== expectedPhase) return { ok: false, reason: 'bad_expected' };
+    const cur = parseTxnMarker();
+    if (cur.kind !== 'ok' || !snapshotMatchesExpected(cur.marker, expectedSnapshot)) {
+      return { ok: false, reason: 'cas_mismatch' };
+    }
+    /* r9（P2-1）：删除前紧邻再读一次并要求原始串完全一致，缩小“比对→删除”之间的窗口。
+       这是“双读 + 事后复读 null”，不是跨标签页原子 CAS：两次读之间仍可能有别的写入插进来，
+       该残余窗口在 localStorage 架构内无法彻底消除（见未解决问题清单）。
+       能保证的是：一旦发现变化立即拒绝删除，绝不把别人的标记当作自己的删除。 */
+    const cur2 = parseTxnMarker();
+    if (cur2.kind !== 'ok' || cur2.raw !== cur.raw || !snapshotMatchesExpected(cur2.marker, expectedSnapshot)) {
+      return { ok: false, reason: 'cas_mismatch' };
+    }
+    try {
+      localStorage.removeItem(TXN_KEY);
+    } catch (e) {
+      return { ok: false, reason: 'remove_failed', error: (e && e.message) || String(e) };
+    }
+    const after = readTxnRaw();
+    if (!after.ok || after.value !== null) {
+      return { ok: false, reason: 'confirm_null_failed' };
+    }
+    return { ok: true };
+  }
+
+  // 四种清理原语严格绑定独立授权凭据（禁止语义冲突或绕过）
+  function clearCommitted(expectedSnapshot, token) {
+    return casRemoveMarker('committed', expectedSnapshot, token, AUTH_D);
+  }
+  function clearWriting(expectedSnapshot, token) {
+    return casRemoveMarker('writing', expectedSnapshot, token, AUTH_R);
+  }
+  function clearCommittedAfterLoad(expectedSnapshot, token) {
+    return casRemoveMarker('committed', expectedSnapshot, token, AUTH_L);
+  }
+  function clearWritingAfterLoad(expectedSnapshot, token) {
+    return casRemoveMarker('writing', expectedSnapshot, token, AUTH_R_LOAD);
+  }
+  /* r7：迁移恢复（M）。仍然完整走 casRemoveMarker：
+     授权凭据校验 → 期望 phase 校验 → 重新解析标记并做六字段比对 → removeItem → 删除后复读必须为 null。
+     与 D/R/L 完全同一道闸门，不存在“直接删除标记绕过校验”的路径。 */
+  function clearStaleCommittedForMigrationRecover(expectedSnapshot, token) {
+    return casRemoveMarker('committed', expectedSnapshot, token, AUTH_M);
+  }
+
+  function writeTxnMarker(marker) {
+    const raw = JSON.stringify(marker);
+    try {
+      localStorage.setItem(TXN_KEY, raw);
+    } catch (e) {
+      return { ok: false, error: (e && e.message) || String(e) };
+    }
+    const rb = readTxnRaw();
+    if (!rb.ok || rb.value !== raw) {
+      return { ok: false, error: '事务标记回读不一致' };
+    }
+    const cur = parseTxnMarker();
+    if (cur.kind !== 'ok' || !snapshotMatchesExpected(cur.marker, marker)) {
+      return { ok: false, error: '事务标记字段校验失败' };
+    }
+    return { ok: true };
+  }
+
+  function inspectOnLoad() {
+    const cur = parseTxnMarker();
+    if (cur.kind === 'read_error') return { kind: 'read_error', error: cur.error, marker: null };
+    if (cur.kind === 'absent') return { kind: 'absent', marker: null };
+    if (cur.kind === 'malformed') return { kind: 'malformed', error: cur.error, marker: null };
+    if (cur.marker.phase === 'writing') return { kind: 'writing_orphan', marker: cur.marker };
+    if (cur.marker.phase === 'committed') return { kind: 'committed_pending', marker: cur.marker };
+    return { kind: 'mismatch', error: '未知事务阶段', marker: cur.marker };
+  }
+
+  function verifyLoadedSnapshot(rawStr, txnGate) {
+    if (!txnGate || txnGate.kind === 'absent') return { ok: true, warnings: [], txnClearAction: null, markerSnapshot: null };
+    if (txnGate.kind === 'read_error') {
+      return { ok: false, error: '无法读取事务标记（' + (txnGate.error || '') + '）', markerSnapshot: null, reason: 'txn-mismatch' };
+    }
+    if (txnGate.kind === 'malformed' || txnGate.kind === 'mismatch') {
+      return { ok: false, error: '事务标记与主数据不匹配（' + (txnGate.error || '') + '）', markerSnapshot: null, reason: 'txn-mismatch' };
+    }
+    const snapRaw = String(rawStr || '');
+    const h = digestRaw(snapRaw);
+    const len = snapRaw.length;
+    const m = txnGate.marker;
+    if (txnGate.kind === 'committed_pending') {
+      if (!snapRaw || m.nextHash !== h || m.nextLen !== len) {
+        return { ok: false, error: '事务提交标记与当前主数据哈希/长度不匹配', markerSnapshot: m, reason: 'txn-mismatch' };
+      }
+      return {
+        ok: true,
+        warnings: ['检测到上次导入已提交但未确认清理（A-warn）：建议核对备份并确认清理标记'],
+        txnClearAction: 'committed',
+        markerSnapshot: m
+      };
+    }
+    if (txnGate.kind === 'writing_orphan') {
+      if (m.prevHash === h && m.prevLen === len) {
+        return {
+          ok: true,
+          warnings: ['检测到残留 writing 标记且主数据仍为导入前快照'],
+          txnClearAction: 'writing',
+          markerSnapshot: m
+        };
+      }
+      return { ok: false, error: '检测到残留 writing 标记且主数据已偏离导入前快照', markerSnapshot: m, reason: 'concurrent-conflict' };
+    }
+    return { ok: false, error: '未知事务标记状态', markerSnapshot: null, reason: 'txn-mismatch' };
+  }
+
+  function verifyFullStateStructure(rawStr) {
+    if (typeof rawStr !== 'string' || rawStr.length === 0) return { ok: false, error: '快照为空' };
+    let parsed = null;
+    try {
+      parsed = JSON.parse(rawStr);
+    } catch (e) {
+      return { ok: false, error: 'JSON 解析失败：' + ((e && e.message) || e) };
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, error: '数据结构不是对象' };
+    }
+    if (!Array.isArray(parsed.tasks) || !Array.isArray(parsed.sessions)) {
+      return { ok: false, error: '缺少 tasks 或 sessions 数组' };
+    }
+    const ver = detectVersion(parsed);
+    if (ver === SCHEMA_VERSION) {
+      if (!Array.isArray(parsed.schedules)) {
+        return { ok: false, error: '缺少 schedules 数组' };
+      }
+      const rc = validateRawState(parsed);
+      if (!rc || !rc.ok) {
+        return { ok: false, error: '原始结构校验未通过：' + ((rc && rc.errors && rc.errors.slice(0, 3).join('；')) || '') };
+      }
+      let norm = null;
+      try { norm = normalizeState(parsed); }
+      catch (e) { return { ok: false, error: '归一化失败：' + ((e && e.message) || e) }; }
+      let sv = { ok: false, errors: ['未执行校验'] };
+      try { sv = validateState(norm); }
+      catch (e) { sv = { ok: false, errors: ['校验异常：' + ((e && e.message) || e)] }; }
+      if (!sv || !sv.ok) {
+        return { ok: false, error: '结构校验未通过：' + ((sv && sv.errors && sv.errors.slice(0, 3).join('；')) || '') };
+      }
+      return { ok: true, parsed, normalized: norm };
+    }
+    if (ver === 5) {
+      try {
+        const migrated = migrateV5toV6(parsed);
+        const sv = validateState(migrated);
+        if (!sv || !sv.ok) {
+          return { ok: false, error: 'v5 迁移校验未通过：' + ((sv && sv.errors && sv.errors.slice(0, 3).join('；')) || '') };
+        }
+        assertRawCompliant(migrated, 'v5 迁移结果');
+        const diffs = compareMigration(parsed, migrated);
+        if (diffs && diffs.length) {
+          return { ok: false, error: 'v5 迁移比对失败：' + diffs.slice(0, 3).join('；') };
+        }
+        return { ok: true, parsed, normalized: migrated };
+      } catch (e) {
+        return { ok: false, error: 'v5 结构校验失败：' + ((e && e.message) || e) };
+      }
+    }
+    return { ok: false, error: '不支持的数据版本' };
+  }
+
+  function verifyRawStructure(rawStr) {
+    return verifyFullStateStructure(rawStr).ok;
+  }
+
+  function commitTransaction(nextState, opts = {}) {
+    const readKey = () => {
+      try { return { ok: true, value: localStorage.getItem(KEY) }; }
+      catch (e) { return { ok: false, error: (e && e.message) || String(e) }; }
+    };
+    const first = readKey();
+    if (!first.ok) {
+      return { ok: false, state: 'unconfirmed', D: false, R: false, W: false, error: '读取本地数据失败：' + first.error, fatal: true, readFailed: true };
+    }
+    const prevRaw = first.value === null ? '' : first.value;
+    const previous = (typeof opts.previousRaw === 'string' && opts.previousRaw) ? opts.previousRaw : prevRaw;
+    let nextRaw = '';
+    try { nextRaw = JSON.stringify(nextState); }
+    catch (e) {
+      return { ok: false, state: 'unconfirmed', D: false, R: false, W: false, error: '待写入数据无法序列化：' + ((e && e.message) || e) };
+    }
+
+    const txnId = 'txn_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
+    const prevHash = digestRaw(prevRaw);
+    const nextHash = digestRaw(nextRaw);
+    const baseMarker = {
+      txnId,
+      phase: 'writing',
+      prevHash,
+      prevLen: prevRaw.length,
+      nextHash,
+      nextLen: nextRaw.length
+    };
+
+    const fatalCorrupt = (message, diskRaw, Wflag, Rflag) => {
+      const safeDiskRaw = (typeof diskRaw === 'string') ? diskRaw : '';
+      enterLoadFailure(safeDiskRaw, message, 'corrupt', true);
+      return { ok: false, state: 'unconfirmed', D: false, R: !!Rflag, W: !!Wflag, error: message, restored: false, fatal: true };
+    };
+
+    const safeRollbackToPrev = (reasonPrefix, Wflag) => {
+      const curDisk = readKey();
+      if (!curDisk.ok) {
+        return fatalCorrupt(reasonPrefix + '且重读主数据失败，禁止盲目回滚', prevRaw, Wflag, false);
+      }
+      const curVal = curDisk.value === null ? '' : curDisk.value;
+      const curHash = digestRaw(curVal);
+      const belongsToTxn = (curVal === nextRaw && curHash === nextHash && curVal.length === nextRaw.length)
+        || (curVal === prevRaw && curHash === prevHash && curVal.length === prevRaw.length);
+      if (!belongsToTxn) {
+        return fatalCorrupt(reasonPrefix + '且主数据已偏离本次事务，禁止覆盖', curVal, Wflag, false);
+      }
+      try {
+        if (prevRaw) localStorage.setItem(KEY, prevRaw);
+        else localStorage.removeItem(KEY);
+      } catch (e) {
+        const afterErr = readKey();
+        const diskSnap = afterErr.ok && afterErr.value !== null ? afterErr.value : curVal;
+        return fatalCorrupt(reasonPrefix + '且回滚写回失败：' + ((e && e.message) || e), diskSnap, Wflag, false);
+      }
+      const back = readKey();
+      if (!back.ok) {
+        return fatalCorrupt(reasonPrefix + '且回滚回读失败', curVal, Wflag, false);
+      }
+      const backVal = back.value === null ? '' : back.value;
+      if (backVal !== prevRaw || digestRaw(backVal) !== prevHash) {
+        return fatalCorrupt(reasonPrefix + '且回滚回读不一致', backVal, Wflag, false);
+      }
+      if (prevRaw !== '') {
+        if (backVal.length !== prevRaw.length) {
+          return fatalCorrupt(reasonPrefix + '且回滚长度不一致', backVal, Wflag, false);
+        }
+        const prevCheck = verifyFullStateStructure(backVal);
+        if (!prevCheck.ok) {
+          return fatalCorrupt(reasonPrefix + '且回滚结构校验未通过：' + prevCheck.error, backVal, Wflag, false);
+        }
+      }
+      const rClear = clearWriting(baseMarker, AUTH_R);
+      if (!rClear.ok) {
+        return fatalCorrupt(reasonPrefix + '且回滚清理未确认（R=false）：' + (rClear.reason || ''), backVal, Wflag, false);
+      }
+      return { ok: false, state: 'rolled_back', D: false, R: true, W: false, error: reasonPrefix, restored: true };
+    };
+
+    // 1) 导入前备份（回读全等）
+    try { localStorage.setItem('myTomato_pre_import_backup', previous); }
+    catch (e) { return { ok: false, state: 'unconfirmed', D: false, R: false, W: false, error: '导入前备份写入失败：' + ((e && e.message) || e) }; }
+    let backupBack = null;
+    try { backupBack = localStorage.getItem('myTomato_pre_import_backup'); } catch (_) { backupBack = null; }
+    if (backupBack !== previous) {
+      return { ok: false, state: 'unconfirmed', D: false, R: false, W: false, error: '导入前备份回读不一致，已终止（未写入主数据）' };
+    }
+    if (opts.sourceText) { try { localStorage.setItem('myTomato_import_source_backup', opts.sourceText); } catch (_) {} }
+
+    // 2) 写入 writing 标记
+    const wRes = writeTxnMarker(baseMarker);
+    if (!wRes.ok) {
+      const curCheck = parseTxnMarker();
+      if (curCheck.kind === 'ok' && curCheck.marker.txnId === txnId && curCheck.marker.phase === 'writing') {
+        clearWriting(baseMarker, AUTH_R);
+      }
+      return { ok: false, state: 'unconfirmed', D: false, R: false, W: false, error: '写入事务标记失败：' + wRes.error };
+    }
+
+    // 3) 写入主 KEY（NEXT）
+    try { localStorage.setItem(KEY, nextRaw); }
+    catch (e) {
+      return safeRollbackToPrev('写入失败：' + ((e && e.message) || e), false);
+    }
+
+    // 4) 回读逐字节比对 + 完整结构校验（W 判定三要素：写入成功、逐字节回读一致、结构校验通过）
+    const rb = readKey();
+    if (!rb.ok) {
+      return fatalCorrupt('回读主数据失败，禁止盲目回滚', prevRaw, false, false);
+    }
+    const rbVal = rb.value === null ? '' : rb.value;
+    if (rbVal !== nextRaw || digestRaw(rbVal) !== nextHash || rbVal.length !== nextRaw.length) {
+      return safeRollbackToPrev('回读内容与写入内容不一致', false);
+    }
+    const wStruct = verifyFullStateStructure(rbVal);
+    if (!wStruct.ok) {
+      return safeRollbackToPrev('回读结构校验未通过：' + wStruct.error, false);
+    }
+
+    // 5) 写入 committed 标记并回读确认；失败不得回滚 PREV，必须进入 unconfirmed
+    const committedMarker = Object.assign({}, baseMarker, { phase: 'committed' });
+    const cRes = writeTxnMarker(committedMarker);
+    if (!cRes.ok) {
+      return fatalCorrupt('提交标记未确认：' + cRes.error, rbVal, true, false);
+    }
+
+    // 6) D 确认：重新读取主 KEY，逐字节等于 nextRaw，并重新执行完整五道加载闸门
+    const dRead = readKey();
+    if (!dRead.ok) {
+      return fatalCorrupt('D 确认重读主数据失败', rbVal, true, false);
+    }
+    const dRaw = dRead.value === null ? '' : dRead.value;
+    if (!dRaw || dRaw !== nextRaw || digestRaw(dRaw) !== nextHash || dRaw.length !== nextRaw.length) {
+      return fatalCorrupt('D 确认主数据与 nextRaw 不一致', dRaw, true, false);
+    }
+    const dStruct = verifyFullStateStructure(dRaw);
+    if (!dStruct.ok || !dStruct.normalized) {
+      return fatalCorrupt('D 确认五道加载闸门未通过：' + dStruct.error, dRaw, true, false);
+    }
+
+    // 7) 仅在 D 确认全部通过后，用 D 授权清理 committed 标记（绝不按 writing 快照清理）
+    const dRes = clearCommitted(committedMarker, AUTH_D);
+    if (!dRes.ok) {
+      return fatalCorrupt('提交清理未确认（D=false）：' + (dRes.reason || ''), dRaw, true, false);
+    }
+    // r9（P2-1）：清理成功后复验主数据仍是 nextRaw，避免“清理成功但磁盘已被其他写入改变”时误报提交成功
+    const postClean = readKey();
+    const postCleanVal = postClean.ok ? (postClean.value === null ? '' : postClean.value) : '';
+    if (!postClean.ok || postCleanVal !== nextRaw) {
+      return fatalCorrupt('提交清理后主数据已被其他写入改变（并发冲突）', postClean.ok ? postCleanVal : dRaw, true, false);
+    }
+
+    // 8) 提交内存并解除保护态
+    Object.keys(state).forEach(k => delete state[k]);
+    Object.assign(state, dStruct.normalized);
+    loadFailure = null;
+    return { ok: true, state: 'committed', D: true, R: false, W: true, warnings: [] };
+  }
+
+  return {
+    inspectOnLoad,
+    verifyLoadedSnapshot,
+    commitTransaction,
+    // r7：仅供“迁移遗留标记”证据链做只读哈希比对，不含任何写能力
+    digest: digestRaw,
+    loadAuth: {
+      clearCommittedAfterLoad: (snap) => clearCommittedAfterLoad(snap, AUTH_L),
+      clearWritingAfterLoad: (snap) => clearWritingAfterLoad(snap, AUTH_R_LOAD)
+    },
+    recoveryAuth: {
+      clearWriting: (snap) => clearWriting(snap, AUTH_R),
+      // r7：迁移遗留标记清理（M 授权，仍走 CAS 全闸门）
+      clearStaleCommittedForMigrationRecover: (snap) => clearStaleCommittedForMigrationRecover(snap, AUTH_M)
+    }
+  };
+})();
+
+const __mtTxnLoadAuth = __mtTxnModule.loadAuth;
+function inspectTxnMarkerOnLoad() { return __mtTxnModule.inspectOnLoad(); }
+function verifyLoadedSnapshotAgainstTxn(rawStr, txnGate) { return __mtTxnModule.verifyLoadedSnapshot(rawStr, txnGate); }
+
+/* 事务式落盘：委托至 __mtTxnModule.commitTransaction */
+function commitStateTransaction(nextState, opts = {}) {
+  return __mtTxnModule.commitTransaction(nextState, opts);
+}
+
+/* r7：判定“迁移已落盘、遗留 committed 标记”这一可恢复形态（纯只读，不写任何东西）。
+   证据链必须同时成立：
+   ① 磁盘主 KEY 是一份 v6 数据，且已通过本次加载的完整五道闸门（调用方保证）；
+   ② 最近一次迁移前备份存在、可解析为 v5；
+   ③ 标记 nextHash/nextLen 等于该备份原始串的哈希/长度（即标记的 next 指向迁移前快照）；
+   ④ 对备份重放 migrateV5toV6 + validateState 后 JSON.stringify 与磁盘主 KEY 逐字节相等。
+   → 结论：标记的 next 是迁移前数据，磁盘主 KEY 是这份数据的迁移产物，标记对该主数据必然陈旧。
+   任何一项不成立都返回 null：不放宽、不猜测、不清理。 */
+function detectStaleMarkerAfterMigration(mainRaw, marker) {
+  try {
+    // r9（P1-2）：writing 残留同样可用完整证据链判定“陈旧”，但引用方向与 committed 相反：
+    //   committed → 标记的 next 是迁移前快照（迁移把 next 写成了 v6 产物）
+    //   writing   → 标记的 prev 是迁移前快照（该事务的 next 从未落盘，迁移把它替换掉了）
+    if (!marker) return null;
+    const phase = marker.phase;
+    if (phase !== 'committed' && phase !== 'writing') return null;
+    if (!mainRaw) return null;
+    const digest = __mtTxnModule.digest;
+    if (typeof digest !== 'function') return null;
+    const key = latestMigrateBackupKey();
+    if (!key) return null;
+    let backupRaw = '';
+    try { backupRaw = localStorage.getItem(key) || ''; } catch (_) { return null; }
+    if (!backupRaw) return null;
+    if (phase === 'committed') {
+      if (marker.nextHash !== digest(backupRaw) || marker.nextLen !== backupRaw.length) return null;
+    } else {
+      if (marker.prevHash !== digest(backupRaw) || marker.prevLen !== backupRaw.length) return null;
+    }
+    let parsed = null;
+    try { parsed = JSON.parse(backupRaw); } catch (_) { return null; }
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.tasks) || !Array.isArray(parsed.sessions)) return null;
+    if (detectVersion(parsed) !== 5) return null;
+    let rebuilt = '';
+    try { rebuilt = JSON.stringify(migrateV5toV6(parsed)); } catch (_) { return null; }
+    if (!rebuilt || rebuilt !== mainRaw) return null;
+    const check = validateState(JSON.parse(rebuilt));
+    if (!check || !check.ok) return null;
+    return {
+      kind: 'stale-marker-after-migration',
+      markerPhase: phase,
+      markerSnapshot: marker,
+      backupKey: key,
+      mainDigest: digest(mainRaw),
+      mainLen: mainRaw.length,
+      backupLen: backupRaw.length
+    };
+  } catch (_) { return null; }
+}
+
+/* 把恢复入口挂到当前保护态上：证据不成立就什么都不做（保护条件完全不变） */
+function attachStaleMigrationRecovery(mainRaw, marker) {
+  if (!loadFailure) return;
+  const proof = detectStaleMarkerAfterMigration(mainRaw, marker);
+  if (!proof) return;
+  loadFailure.recovery = proof;
+  try { refreshRescueBanner(); } catch (_) {}
+}
+
+function load() {
+  migrationReport = { fromVersion: null, migrated: false, backupKey: '', at: new Date().toISOString(), error: '', warnings: [] };
+  const txnGate = inspectTxnMarkerOnLoad();
+  let rawStr = '';
+  try { rawStr = localStorage.getItem(KEY) || ''; }
+  catch (e) {
+    migrationReport.error = '无法读取本地存储：' + ((e && e.message) || e);
+    return enterLoadFailure('', '无法读取本地存储，已暂停写入。', 'corrupt', false);
+  }
+  const snapshotRaw = rawStr;
+  if (!snapshotRaw) {
+    if (txnGate.kind !== 'absent') {
+      migrationReport.error = txnGate.error || ('事务标记异常（' + txnGate.kind + '）且主数据为空');
+      return enterLoadFailure('', migrationReport.error + '，已暂停写入。', 'corrupt', false);
+    }
+    return createDefaultState();
+  }
+
+  let parsed = null;
+  try { parsed = JSON.parse(rawStr); }
+  catch (e) {
+    migrationReport.error = 'JSON 解析失败：' + ((e && e.message) || e);
+    return enterLoadFailure(rawStr, '本地数据不是合法 JSON，已暂停写入。', 'corrupt', true);
+  }
+  // 结构异常同样按“读取失败”处理，否则会被 normalizeState 归一成空数组后回写，等于静默清空用户数据
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
+    || !Array.isArray(parsed.tasks) || !Array.isArray(parsed.sessions)) {
+    migrationReport.error = '数据结构不完整：缺少 tasks / sessions 数组';
+    return enterLoadFailure(rawStr, '本地数据结构不完整，已暂停写入。', 'corrupt', true);
+  }
+
+  const from = detectVersion(parsed);
+  migrationReport.fromVersion = from;
+
+  if (from === SCHEMA_VERSION) {
+    // v6 必须自带 schedules 集合。缺键时若直接归一化，会被补成空数组 = 把用户的计划静默清空，
+    // 之后再保存一次就永久丢失，因此这里与导入路径保持同一口径：直接进保护态。
+    if (!Array.isArray(parsed.schedules)) {
+      migrationReport.error = '数据结构不完整：缺少 schedules 数组';
+      return enterLoadFailure(rawStr, '本地数据缺少计划集合（schedules），已暂停写入。', 'corrupt', true);
+    }
+    // 顺序：先对原始 JSON 做严格校验，再归一化。归一化会补默认值/收敛类型，
+    // 反过来做等于用“补出来的合法值”自我校验，非法 v6 会被悄悄改写后通过。
+    const rawCheck = validateRawState(parsed);
+    if (!rawCheck.ok) {
+      migrationReport.error = '原始结构校验未通过：' + rawCheck.errors.slice(0, 5).join('；');
+      return enterLoadFailure(rawStr, '本地数据未通过原始结构校验（' + rawCheck.errors.slice(0, 2).join('；') + '）', 'corrupt', true);
+    }
+    // 原始结构合法：只做内存归一化，绝不写盘（保证重复加载不改变数据）
+    const norm = normalizeState(parsed);
+    let v = { ok: false, errors: ['未执行校验'], warnings: [] };
+    try { v = validateState(norm); } catch (e) { v = { ok: false, errors: ['校验异常：' + ((e && e.message) || e)], warnings: [] }; }
+    if (!v.ok) {
+      // P1-1：校验失败 = 这份数据已不可信。绝不能把“归一化后的结构”写回主存储，
+      // 否则一条非法计划（例如 '9:00'）会被清空开始时间、时长改成 1 分钟并永久固化。
+      // 直接进入保护态：主 key 保持原始字节，所有 save/saveQuiet 被阻断，用户只能下载救援或导入有效备份。
+      migrationReport.error = '数据校验未通过：' + v.errors.slice(0, 3).join('；');
+      migrationReport.warnings = v.warnings.slice(0, 20);
+      return enterLoadFailure(rawStr, '本地数据未通过结构校验（' + v.errors.slice(0, 2).join('；') + '）', 'corrupt', true);
+    }
+    const gateCheck = verifyLoadedSnapshotAgainstTxn(snapshotRaw, txnGate);
+    if (!gateCheck.ok) {
+      migrationReport.error = gateCheck.error;
+      const failed = enterLoadFailure(snapshotRaw, gateCheck.error + '，已暂停写入。', 'corrupt', true, gateCheck.reason || 'txn-mismatch');
+      // r7：若是“迁移遗留的陈旧 committed 标记”，挂出显式恢复入口（只读判定，不改保护条件）
+      attachStaleMigrationRecovery(snapshotRaw, gateCheck.markerSnapshot);
+      return failed;
+    }
+    const baseWarnings = rawCheck.warnings.concat(v.warnings);
+    migrationReport.warnings = baseWarnings.concat(gateCheck.warnings || []).slice(0, 20);
+    // r5：清理是强制路径。r4 只在 __mtTxnLoadAuth 存在时才清理，缺失时直接 return norm，
+    // 等于跳过清理后照常加载，待确认的事务标记会静默留在磁盘上。
+    // 现在：授权对象缺失 / 清理函数缺失 / 调用抛异常 / 返回值不满足 ok===true，一律进 corrupt 保护态；
+    // 保护态保留原始快照 snapshotRaw（即当前主 KEY 原始字符串），不覆盖主 KEY，不写回 norm。
+    if (gateCheck.txnClearAction === 'committed' || gateCheck.txnClearAction === 'writing') {
+      const clearKind = gateCheck.txnClearAction;
+      const loadAuth = (typeof __mtTxnLoadAuth === 'undefined') ? null : __mtTxnLoadAuth;
+      const clearFn = loadAuth
+        ? (clearKind === 'committed' ? loadAuth.clearCommittedAfterLoad : loadAuth.clearWritingAfterLoad)
+        : null;
+      if (typeof clearFn !== 'function') {
+        migrationReport.error = '清理旧 ' + clearKind + ' 事务标记失败（清理入口不可用）';
+        return enterLoadFailure(snapshotRaw, migrationReport.error + '，已暂停写入。', 'corrupt', true, 'txn-cleanup-failed');
+      }
+      let clr = null;
+      try {
+        clr = clearFn(gateCheck.markerSnapshot);
+      } catch (e) {
+        migrationReport.error = '清理旧 ' + clearKind + ' 事务标记异常：' + ((e && e.message) || e);
+        return enterLoadFailure(snapshotRaw, migrationReport.error + '，已暂停写入。', 'corrupt', true, 'txn-cleanup-failed');
+      }
+      if (!clr || clr.ok !== true) {
+        migrationReport.error = '清理旧 ' + clearKind + ' 事务标记失败' + (clr && clr.reason ? '（' + clr.reason + '）' : '');
+        return enterLoadFailure(snapshotRaw, migrationReport.error + '，已暂停写入。', 'corrupt', true, 'txn-cleanup-failed');
+      }
+      // r9（P2-1）：清理后复验主数据仍与本次校验的快照逐字节一致，避免把已过期快照当正常数据载入
+      const postCleanMain = readMainValue();
+      if (!postCleanMain.ok || postCleanMain.value !== snapshotRaw) {
+        migrationReport.error = '清理事务标记后主数据已被其他写入改变（并发冲突）';
+        return enterLoadFailure(postCleanMain.ok ? postCleanMain.value : snapshotRaw,
+          migrationReport.error + '，已暂停写入。', 'corrupt', true, 'concurrent-conflict');
+      }
+    }
+    return norm;
+  }
+
+  if (from !== 5) {
+    const msg = from === null
+      ? '无法识别数据版本（schemaVersion 缺失或不是整数）'
+      : (from > SCHEMA_VERSION
+        ? `数据版本 v${from} 高于当前支持的 v${SCHEMA_VERSION}`
+        : `数据版本 v${from} 过旧（低于 v5）`);
+    migrationReport.error = msg;
+    return enterLoadFailure(rawStr, msg + '，已暂停写入。请先用对应版本打开并导出 JSON 备份，再用“导入备份”恢复。', 'version', false);
+  }
+
+  // ===== v5 → v6 =====
+  const v5GateCheck = verifyLoadedSnapshotAgainstTxn(snapshotRaw, txnGate);
+  if (!v5GateCheck.ok) {
+    migrationReport.error = v5GateCheck.error;
+    const failed = enterLoadFailure(snapshotRaw, v5GateCheck.error + '，已暂停写入。', 'corrupt', true, v5GateCheck.reason || 'txn-mismatch');
+    attachStaleMigrationRecovery(snapshotRaw, v5GateCheck.markerSnapshot);
+    return failed;
+  }
+  let next = null;
+  try {
+    next = migrateV5toV6(parsed);
+    const check = validateState(next);
+    if (!check.ok) throw new Error('迁移结果校验失败：' + check.errors.slice(0, 3).join('；'));
+    migrationReport.warnings = (check.warnings || []).slice(0, 20);
+    assertRawCompliant(next, '迁移结果');
+    const diffs = compareMigration(parsed, next);
+    if (diffs.length) throw new Error('迁移结果与原数据不一致：' + diffs.slice(0, 3).join('；'));
+  } catch (e) {
+    migrationReport.error = (e && e.message) || String(e);
+    return enterLoadFailure(rawStr, '数据迁移未通过校验：' + migrationReport.error + '。未写入任何数据。', 'migrate', true);
+  }
+
+  const res = persistMigrationV6(rawStr, next, {});
+  migrationReport.backupKey = res.backupKey;
+  if (!res.ok) {
+    migrationReport.error = res.error;
+    if (res.conflict) {
+      /* r9（P1-1）：主数据已被其他写入改变 → 保留磁盘当前字节，按“并发修改冲突”进保护态。
+         这里不能再声称“原始数据未改动”，保护态 raw 必须是磁盘上真实存在的那份。 */
+      const diskNow = (typeof res.diskRaw === 'string') ? res.diskRaw : '';
+      const msg = '迁移中止：' + res.error + '。磁盘数据未被覆盖，已暂停写入。';
+      const failed = enterLoadFailure(diskNow, msg, 'corrupt', true, 'concurrent-conflict');
+      attachStaleMigrationRecovery(diskNow, (txnGate && txnGate.marker) ? txnGate.marker : null);
+      return failed;
+    }
+    const tail = res.restored ? '已逐字节恢复原始数据。' : '原始数据未改动。';
+    return enterLoadFailure(rawStr, '数据迁移失败：' + res.error + '。' + tail, 'migrate', false);
+  }
+
+  // r9（P2-1）：迁移落盘后立刻记录磁盘实际字节，用于清理标记后复验“主数据没被别的写入改掉”
+  const migratedDisk = readMainValue();
+  const migratedRaw = migratedDisk.ok ? migratedDisk.value : '';
+
+  // r6：与 v6 分支同一口径——清理一旦被要求就必须执行，不得因授权缺失而跳过。
+  // 授权对象缺失 / 清理函数缺失 / 调用抛异常 / 返回值不满足 ok===true，一律进 corrupt 保护态。
+  // 保护态取迁移前主 KEY 的原始快照 snapshotRaw（L2319，源自 rawStr，迁移全程未被重写），
+  // 只记录原始字符串，不覆盖主 KEY、不归一化写回：主 KEY 保持 persistMigrationV6 已确认写入的内容。
+  if (v5GateCheck.txnClearAction === 'committed' || v5GateCheck.txnClearAction === 'writing') {
+    const clearKind = v5GateCheck.txnClearAction;
+    const loadAuth = (typeof __mtTxnLoadAuth === 'undefined') ? null : __mtTxnLoadAuth;
+    const clearFn = loadAuth
+      ? (clearKind === 'committed' ? loadAuth.clearCommittedAfterLoad : loadAuth.clearWritingAfterLoad)
+      : null;
+    /* r7：清理失败时迁移本身已经成功（写入 + 回读逐字节 + 结构校验全通过），
+       因此必须如实置 migrated=true、把原因写进 error，并分类为 txn-cleanup-failed，
+       不得再被状态条渲染成“数据校验未通过/迁移失败”。附带尝试挂出陈旧标记恢复入口。
+       r8：不再新增 migrationReport.cleanupError 顶层字段（W4b 结构快照），
+       分类改由 loadFailure.reason 承担，具体原因仍在 migrationReport.error 与 loadFailure.message。 */
+    const failCleanup = (message) => {
+      migrationReport.error = message;
+      migrationReport.migrated = true;
+      let diskMain = '';
+      try { diskMain = localStorage.getItem(KEY) || ''; } catch (_) {}
+      const failed = enterLoadFailure(snapshotRaw, message + '，已暂停写入。', 'corrupt', true, 'txn-cleanup-failed');
+      attachStaleMigrationRecovery(diskMain, v5GateCheck.markerSnapshot);
+      return failed;
+    };
+    if (typeof clearFn !== 'function') {
+      return failCleanup('迁移完成但清理旧 ' + clearKind + ' 事务标记失败（清理入口不可用）');
+    }
+    let clr = null;
+    try {
+      clr = clearFn(v5GateCheck.markerSnapshot);
+    } catch (e) {
+      return failCleanup('迁移完成但清理旧 ' + clearKind + ' 事务标记异常：' + ((e && e.message) || e));
+    }
+    if (!clr || clr.ok !== true) {
+      return failCleanup('迁移完成但清理旧 ' + clearKind + ' 事务标记失败');
+    }
+    // r9（P2-1）：清理后复验主数据仍是迁移刚写入的那份，否则按并发冲突保护，不回滚、不覆盖
+    const postMig = readMainValue();
+    if (!postMig.ok || postMig.value !== migratedRaw) {
+      const diskNow = postMig.ok ? postMig.value : migratedRaw;
+      migrationReport.error = '迁移已写入并通过校验，但清理标记后主数据已被其他写入改变（并发冲突）';
+      migrationReport.migrated = true;
+      return enterLoadFailure(diskNow, migrationReport.error + '，已暂停写入。', 'corrupt', true, 'concurrent-conflict');
+    }
+  }
+  if (v5GateCheck.warnings && v5GateCheck.warnings.length) {
+    migrationReport.warnings = (migrationReport.warnings || []).concat(v5GateCheck.warnings).slice(0, 20);
+  }
+
+  migrationReport.migrated = true;
+  pruneMigrateBackups();
+  return normalizeState(next);
+}
+
+const state = load();
+
+/* 非致命告警（orphaned 矛盾态、审计结构异常等）：只进内存与控制台，
+   不写主 KEY、不删改历史审计、不阻断加载；供界面提示与自动化探针读取 */
+try {
+  // 处于保护态时告警必须为空（告警属于“被载入的数据”，保护态没有可用的数据）
+  window.__mtWarnings = loadFailure ? [] : (migrationReport.warnings || []).slice();
+  if (window.__mtWarnings.length) {
+    console.warn('[MyTomato] 数据提示 ' + window.__mtWarnings.length + ' 项（不阻断、未写入）：', window.__mtWarnings);
+    setTimeout(() => { try { toast('数据提示：' + window.__mtWarnings.length + ' 项非致命告警，详见控制台'); } catch (_) {} }, 0);
+  }
+} catch (_) {}
+
+/* ========== V1.3 / schema v6：Schedule 数据层 ==========
+   硬约束（与方案一致）：
+   - Task 不出现任何 plan/schedule 字段；计划全部在 state.schedules
+   - 一个 Task ↔ 多个 Schedule；每个 Schedule 独立 id、独立状态、独立改删
+   - Schedule 完成 ≠ Task 完成；Task 完成 ≠ 自动完成 Schedule
+   - 计划归属日固定为 date（开始日）；跨午夜次日只展示延续、不重复统计
+*/
+function isValidHM(s) { return typeof s === 'string' && HHMM_RE.test(s); }
+function isValidDateStr(s) {
+  if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const d = new Date(s + 'T00:00:00');
+  return !isNaN(d.getTime()) && localDateStr(d) === s;
+}
+function hmToMin(hm) { const m = HHMM_RE.exec(hm || ''); return m ? (+m[1]) * 60 + (+m[2]) : NaN; }
+function minToHM(n) {
+  const v = ((Math.round(n) % 1440) + 1440) % 1440;
+  return String(Math.floor(v / 60)).padStart(2, '0') + ':' + String(v % 60).padStart(2, '0');
+}
+/* 固定模式的区间时长；结束 <= 开始视为次日（+1 天） */
+function scheduleDuration(startHM, endHM) {
+  const a = hmToMin(startHM), b = hmToMin(endHM);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
+  return ((b - a) + 1440) % 1440;
+}
+function addDaysToDateStr(dateStr, n) {
+  const d = new Date(dateStr + 'T12:00:00');
+  d.setDate(d.getDate() + n);
+  return localDateStr(d);
+}
+/* 固定模式：由开始时间 + 计划时长推算结束时间（跨午夜自动进位），供第三阶段表单使用 */
+function endTimeFromDuration(startHM, minutes) {
+  if (!isValidHM(startHM)) return '';
+  const m = Math.round(Number(minutes));
+  if (!Number.isFinite(m) || m < 1 || m > 1440) return '';
+  return minToHM(hmToMin(startHM) + m);
+}
+/* 跨午夜计划：结束日期为次日，但统计与归属永远是开始日 date */
+function scheduleEndDate(s) {
+  if (!s || s.mode !== 'fixed') return s ? s.date : '';
+  if (!isValidHM(s.startTime) || !isValidHM(s.endTime)) return s.date;
+  return hmToMin(s.endTime) < hmToMin(s.startTime) ? addDaysToDateStr(s.date, 1) : s.date;
+}
+function scheduleIsMidnight(s) { return !!s && s.mode === 'fixed' && scheduleEndDate(s) !== s.date; }
+function scheduleStartMs(s) {
+  if (!s || s.mode !== 'fixed' || !isValidDateStr(s.date) || !isValidHM(s.startTime)) return NaN;
+  const d = new Date(s.date + 'T' + s.startTime + ':00');
+  return d.getTime();
+}
+function scheduleEndMs(s) {
+  if (!s || s.mode !== 'fixed' || !isValidDateStr(s.date) || !isValidHM(s.endTime)) return NaN;
+  const d = new Date(scheduleEndDate(s) + 'T' + s.endTime + ':00');
+  return d.getTime();
+}
+/* 到期判定（全系统唯一定义）：
+   固定 → 结束时刻已过（跨午夜取次日）；灵活 → 当天 24:00 之后才算到期，当天绝不提前判到期 */
+function scheduleIsDue(s, nowMs) {
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  if (!s || !isValidDateStr(s.date)) return false;
+  if (s.mode === 'fixed') {
+    const end = scheduleEndMs(s);
+    return Number.isFinite(end) ? end <= now : false;
+  }
+  const nextDayStart = new Date(addDaysToDateStr(s.date, 1) + 'T00:00:00');
+  return nextDayStart.getTime() <= now;
+}
+function findSchedule(id) { return state.schedules.find(s => s.id === id) || null; }
+function schedulesOfTask(taskId) { return state.schedules.filter(s => s.taskId === taskId); }
+/* 时间戳合法性：必须是非空字符串且能被 Date 解析（不做任何“按当前时间补齐”） */
+function isValidTimeStr(s) {
+  if (typeof s !== 'string' || !s.trim()) return false;
+  return !isNaN(new Date(s).getTime());
+}
+
+/* 单条计划的字段归一化：只做类型收敛，不生成 id、不推算时长、不补时间戳。
+   任何缺失/非法值都原样保留，由 validateScheduleRecord 拒绝（绝不静默修复） */
+function normalizeSchedule(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = { ...raw };
+  const str = v => (typeof v === 'string' ? v : '');
+  o.id = str(o.id);
+  o.taskId = str(o.taskId);
+  o.taskName = str(o.taskName);
+  o.subject = str(o.subject);
+  o.subjectId = str(o.subjectId);
+  o.date = str(o.date);
+  o.mode = str(o.mode);
+  o.startTime = str(o.startTime);
+  o.endTime = str(o.endTime);
+  o.status = str(o.status);
+  o.note = str(o.note);
+  o.createdAt = str(o.createdAt);
+  o.updatedAt = str(o.updatedAt);
+  o.doneAt = (o.doneAt === undefined) ? null : o.doneAt;
+  o.doneVia = str(o.doneVia);
+  o.doneBySessionId = str(o.doneBySessionId);
+  o.closedAt = (o.closedAt === undefined) ? null : o.closedAt;
+  o.closedBy = str(o.closedBy);
+  o.cancelReason = str(o.cancelReason);
+  if (o.orphaned === undefined || o.orphaned === null) o.orphaned = false;
+  if (o.staleAutoDone === undefined || o.staleAutoDone === null) o.staleAutoDone = false;
+  if (Array.isArray(o.revisions)) o.revisions = o.revisions.slice(-AUDIT_MAX);
+  if (Array.isArray(o.audit)) o.audit = o.audit.slice(-AUDIT_MAX);
+  return o;
+}
+
+/* 结构校验（用于 validateState / 回读校验）：只判断“这条计划自身是否合法” */
+/* 审计结构轻量校验：只产生 warning，绝不删除、截断、覆盖或改写任何历史审计记录；
+   type 不做白名单（不认识的历史 type 一律放行，兼容旧数据与未来扩展） */
+function validateScheduleAudit(s, W) {
+  const isPlain = v => !!v && typeof v === 'object' && !Array.isArray(v);
+  const push = m => { if (Array.isArray(W)) W.push(`计划 ${s.id || '(无 id)'}: ${m}`); };
+  (Array.isArray(s.revisions) ? s.revisions : []).forEach((r, i) => {
+    const at = `第 ${i + 1} 条改期快照`;
+    if (!isPlain(r)) { push(`${at}不是对象`); return; }
+    if (!isValidTimeStr(r.at)) push(`${at}的 at 不是合法时间`);
+    if (typeof r.reason !== 'string') push(`${at}的 reason 不是字符串`);
+    if (typeof r.note !== 'string') push(`${at}的 note 不是字符串`);
+    ['before', 'after'].forEach(k => {
+      const v = r[k];
+      if (!isPlain(v)) { push(`${at}的 ${k} 不是对象`); return; }
+      if (!isValidDateStr(v.date)) push(`${at}的 ${k}.date 不是合法日期`);
+      if (v.mode !== 'fixed' && v.mode !== 'flexible') push(`${at}的 ${k}.mode 非法`);
+      if (typeof v.startTime !== 'string') push(`${at}的 ${k}.startTime 不是字符串`);
+      if (typeof v.endTime !== 'string') push(`${at}的 ${k}.endTime 不是字符串`);
+      if (typeof v.plannedMinutes !== 'number' || !Number.isFinite(v.plannedMinutes)) push(`${at}的 ${k}.plannedMinutes 不是数字`);
+    });
+  });
+  (Array.isArray(s.audit) ? s.audit : []).forEach((a, i) => {
+    const at = `第 ${i + 1} 条审计`;
+    if (!isPlain(a)) { push(`${at}不是对象`); return; }
+    if (!isValidTimeStr(a.at)) push(`${at}的 at 不是合法时间`);
+    if (typeof a.type !== 'string' || !a.type) push(`${at}的 type 不是非空字符串`);
+    if (a.actor !== 'user' && a.actor !== 'system') push(`${at}的 actor 只能是 user/system`);
+    if (!isPlain(a.detail)) push(`${at}的 detail 不是对象`);
+  });
+}
+
+/* 单条计划校验：错误（errors，返回数组）一律拒绝；W 为可选的告警收集数组，只提示不拒绝。
+   状态-时间-审计字段的互斥规则与 transitionSchedule 的真实写入完全对应，
+   不额外增加任何“旧数据没有的必需字段”，也不通过补值/推算让非法数据通过。 */
+function validateScheduleRecord(s, st, W) {
+  const e = [];
+  if (!s || typeof s !== 'object' || Array.isArray(s)) return ['不是对象'];
+  const warn = m => { if (Array.isArray(W)) W.push(`计划 ${s.id || '(无 id)'}: ${m}`); };
+  if (typeof s.id !== 'string' || !s.id) e.push('缺少 id');
+  if (typeof s.taskId !== 'string' || !s.taskId) e.push('缺少 taskId');
+  else {
+    const taskExists = !!(st && Array.isArray(st.tasks) && st.tasks.some(t => t && t.id === s.taskId));
+    if (s.orphaned === true) {
+      // orphaned 只由“删除任务”产生，此时任务必然已不存在。任务仍在=矛盾态：
+      // 不阻断加载、不自动解除、不改写 orphaned，只提示（可能是手工编辑或多次合并留下的）
+      if (taskExists) warn(`已标记为原任务已删除（orphaned），但任务 ${s.taskId} 仍存在；仅提示，未改写任何数据`);
+    } else if (st && Array.isArray(st.tasks) && !taskExists) {
+      e.push('所属任务不存在');
+    }
+  }
+  if (!isValidDateStr(s.date)) e.push('date 不是合法的本地日期');
+  if (s.mode !== 'fixed' && s.mode !== 'flexible') e.push('mode 非法');
+  const statusOk = ['planned', 'done', 'skipped', 'canceled'].includes(s.status);
+  if (!statusOk) e.push('status 非法');
+  if (!(Number.isInteger(s.plannedMinutes) && s.plannedMinutes >= 1 && s.plannedMinutes <= 1440)) e.push('plannedMinutes 不在 1–1440');
+  if (s.orphaned !== true && s.orphaned !== false) e.push('orphaned 不是布尔值');
+  // 时间戳必须是合法字符串：缺失/非法一律拒绝，绝不按“当前时间”补
+  if (!isValidTimeStr(s.createdAt)) e.push('createdAt 缺失或不是合法时间');
+  if (!isValidTimeStr(s.updatedAt)) e.push('updatedAt 缺失或不是合法时间');
+  if (s.mode === 'fixed') {
+    if (!isValidHM(s.startTime) || !isValidHM(s.endTime)) e.push('固定模式缺少合法起止时间');
+    else if (s.startTime === s.endTime) e.push('开始时间与结束时间相同');
+    else if (scheduleDuration(s.startTime, s.endTime) !== s.plannedMinutes) e.push('plannedMinutes 与起止区间不一致');
+  } else if (s.startTime || s.endTime) {
+    e.push('灵活模式不应带起止时间');
+  }
+
+  /* ---- 状态 × 时间字段：doneAt/closedAt 只能是 null 或合法时间，且四种状态互斥 ---- */
+  const doneAtNull = s.doneAt === null;
+  const closedAtNull = s.closedAt === null;
+  if (!doneAtNull && !isValidTimeStr(s.doneAt)) e.push('doneAt 只能是 null 或合法时间');
+  if (!closedAtNull && !isValidTimeStr(s.closedAt)) e.push('closedAt 只能是 null 或合法时间');
+  if (statusOk) {
+    if (s.status === 'planned') {
+      if (!doneAtNull) e.push('待执行计划不应带 doneAt');
+      if (!closedAtNull) e.push('待执行计划不应带 closedAt');
+    } else if (s.status === 'done') {
+      if (!isValidTimeStr(s.doneAt)) e.push('已完成但缺少合法的 doneAt');
+      if (!closedAtNull) e.push('已完成的计划不应带 closedAt');
+    } else {
+      if (!isValidTimeStr(s.closedAt)) e.push('已跳过/已取消但缺少合法的 closedAt');
+      if (!doneAtNull) e.push('已跳过/已取消的计划不应带 doneAt');
+    }
+  }
+
+  /* ---- 状态 × doneVia / doneBySessionId ----
+     autoSessions 允许对应 Session 已被删除（历史数据），因此不校验 Session 是否存在 */
+  const doneViaOk = ['', 'manual', 'autoSessions'].includes(s.doneVia);
+  if (!doneViaOk) e.push('doneVia 只能是 ""/manual/autoSessions');
+  if (typeof s.doneBySessionId !== 'string') e.push('doneBySessionId 不是字符串');
+  if (statusOk) {
+    if (s.status === 'done') {
+      if (!s.doneVia) e.push('已完成计划必须标明 doneVia');
+      else if (s.doneVia === 'manual' && s.doneBySessionId !== '') e.push('手动完成的计划不应带 doneBySessionId');
+      else if (s.doneVia === 'autoSessions' && !s.doneBySessionId) e.push('自动完成的计划必须带 doneBySessionId');
+    } else {
+      if (s.doneVia !== '') e.push('未完成的计划不应带 doneVia');
+      if (s.doneBySessionId !== '') e.push('未完成的计划不应带 doneBySessionId');
+    }
+  }
+
+  /* ---- 状态 × closedBy / cancelReason / staleAutoDone ---- */
+  if (!['', 'user', 'taskDone'].includes(s.closedBy)) e.push('closedBy 只能是 ""/user/taskDone');
+  if (typeof s.cancelReason !== 'string') e.push('cancelReason 不是字符串');
+  if (statusOk) {
+    if (s.status === 'skipped' || s.status === 'canceled') {
+      if (!s.closedBy) e.push('已跳过/已取消的计划必须标明 closedBy');
+    } else if (s.closedBy !== '') {
+      e.push('待执行/已完成的计划不应带 closedBy');
+    }
+    if (s.status !== 'canceled' && s.cancelReason !== '') e.push('只有已取消的计划可以带 cancelReason');
+  }
+  if (typeof s.staleAutoDone !== 'boolean') e.push('staleAutoDone 不是布尔值');
+  else if (s.staleAutoDone && !(s.status === 'done' && s.doneVia === 'autoSessions')) {
+    e.push('staleAutoDone 只能出现在“自动完成”的计划上');
+  }
+
+  if (!Array.isArray(s.revisions)) e.push('revisions 不是数组');
+  if (!Array.isArray(s.audit)) e.push('audit 不是数组');
+  validateScheduleAudit(s, W);
+  return e;
+}
+
+/* 草稿校验（创建/修改时用）：返回中文错误列表 */
+function validateScheduleInput(d) {
+  const errs = [];
+  if (!isValidDateStr(d.date)) errs.push('请选择合法的计划日期');
+  if (d.mode !== 'fixed' && d.mode !== 'flexible') errs.push('计划模式非法');
+  if (d.mode === 'fixed') {
+    if (!isValidHM(d.startTime) || !isValidHM(d.endTime)) errs.push('固定模式必须填写开始与结束时间');
+    else if (d.startTime === d.endTime) errs.push('开始时间与结束时间不能相同');
+    else if (Math.round(Number(d.plannedMinutes)) !== scheduleDuration(d.startTime, d.endTime)) errs.push('计划时长与开始/结束时间不一致');
+  } else if (d.startTime || d.endTime) {
+    errs.push('灵活模式不需要开始时间');
+  }
+  const pm = Math.round(Number(d.plannedMinutes));
+  if (!Number.isFinite(pm) || pm < 1 || pm > 1440) errs.push('计划时长需在 1–1440 分钟之间');
+  return errs;
+}
+
+/* 时间冲突：按绝对时间比较（跨午夜也不会误判），只看未取消的固定计划 */
+function findConflicts(candidate) {
+  if (!candidate || candidate.mode !== 'fixed') return [];
+  const cStart = scheduleStartMs(candidate), cEnd = scheduleEndMs(candidate);
+  if (!Number.isFinite(cStart) || !Number.isFinite(cEnd) || cEnd <= cStart) return [];
+  const out = [];
+  state.schedules.forEach(s => {
+    if (s.id === candidate.id) return;
+    if (s.mode !== 'fixed' || s.status === 'canceled' || s.orphaned) return;
+    const sStart = scheduleStartMs(s), sEnd = scheduleEndMs(s);
+    if (!Number.isFinite(sStart) || !Number.isFinite(sEnd)) return;
+    const overlap = Math.min(cEnd, sEnd) - Math.max(cStart, sStart);
+    if (overlap > 0) {
+      out.push({ id: s.id, taskId: s.taskId, taskName: s.taskName, date: s.date, startTime: s.startTime, endTime: s.endTime, overlapMinutes: Math.round(overlap / 60000) });
+    }
+  });
+  return out;
+}
+
+function countTaskDaySchedules(taskId, dateStr) {
+  return state.schedules.filter(s => s.taskId === taskId && s.date === dateStr).length;
+}
+
+/* 创建计划：返回 { ok, schedule } 或 { ok:false, error, conflicts?, needsConfirm? } */
+function createSchedule(input) {
+  const opts = arguments.length > 1 && arguments[1] ? arguments[1] : {};
+  const mode = input && input.mode === 'fixed' ? 'fixed' : 'flexible';
+  const draft = {
+    taskId: String((input && input.taskId) || ''),
+    date: String((input && input.date) || ''),
+    mode,
+    startTime: mode === 'fixed' ? String((input && input.startTime) || '') : '',
+    endTime: mode === 'fixed' ? String((input && input.endTime) || '') : '',
+    plannedMinutes: Math.round(Number(input && input.plannedMinutes)) || 0,
+    note: (input && typeof input.note === 'string') ? input.note : ''
+  };
+  if (mode === 'fixed' && isValidHM(draft.startTime) && isValidHM(draft.endTime) && draft.startTime !== draft.endTime) {
+    draft.plannedMinutes = scheduleDuration(draft.startTime, draft.endTime);
+  }
+  const errs = validateScheduleInput(draft);
+  if (errs.length) return { ok: false, error: errs[0], errors: errs };
+
+  const task = state.tasks.find(t => t.id === draft.taskId);
+  if (!task) return { ok: false, error: '所属任务不存在' };
+  if (task.archived) return { ok: false, error: '任务已归档，冻结期间不能新增计划时段' };
+  if (task.done) return { ok: false, error: '任务已完成，不能新增计划时段；如需继续请先取消完成' };
+  if (state.schedules.length >= SCHEDULE_LIMITS.total) return { ok: false, error: `计划时段总数已达上限（${SCHEDULE_LIMITS.total}），请先清理历史计划` };
+  if (schedulesOfTask(draft.taskId).length >= SCHEDULE_LIMITS.perTask) return { ok: false, error: `单个任务的计划时段已达上限（${SCHEDULE_LIMITS.perTask}）` };
+  if (countTaskDaySchedules(draft.taskId, draft.date) >= SCHEDULE_LIMITS.perTaskDay) return { ok: false, error: `同一任务同一天的计划时段已达上限（${SCHEDULE_LIMITS.perTaskDay}）` };
+
+  const nowIso = new Date().toISOString();
+  const sch = normalizeSchedule({
+    ...draft,
+    id: uid('sch'),
+    taskName: task.name || '',
+    subject: task.subject || '',
+    subjectId: task.subjectId || '',
+    status: 'planned',
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    revisions: [],
+    audit: [{ at: nowIso, type: 'created', actor: 'user', detail: { mode: draft.mode, plannedMinutes: draft.plannedMinutes } }]
+  });
+  const conflicts = findConflicts(sch);
+  if (conflicts.length && opts.allowConflict !== true) {
+    return { ok: false, error: '与已有固定计划时间冲突', conflicts, needsConfirm: true };
+  }
+  state.schedules.push(sch);
+  return { ok: true, schedule: sch, conflicts };
+}
+
+/* 修改计划（改期 / 改时长 / 换模式）：只允许“未到期且待执行”的计划；每次改动写 revisions + audit */
+function updateSchedule(id, patch, opts) {
+  const o = opts || {};
+  const s = findSchedule(id);
+  if (!s) return { ok: false, error: '计划不存在' };
+  if (s.orphaned) return { ok: false, error: '原任务已删除，该计划只读' };
+  const task = state.tasks.find(t => t.id === s.taskId);
+  if (!task) return { ok: false, error: '所属任务不存在' };
+  if (task.archived) return { ok: false, error: '任务已归档，冻结期间不能修改计划' };
+  if (s.status !== 'planned') return { ok: false, error: '只有“待执行”的计划可以修改；已完成的请先撤销完成' };
+  if (scheduleIsDue(s)) return { ok: false, error: '计划已到期，历史记录已锁定，不能修改' };
+
+  const cand = { ...s };
+  const p = (patch && typeof patch === 'object') ? patch : {};
+  const has = k => p[k] !== undefined;
+  if (has('date')) cand.date = String(p.date);
+  if (has('mode')) cand.mode = p.mode === 'fixed' ? 'fixed' : 'flexible';
+  if (has('startTime')) cand.startTime = String(p.startTime);
+  if (has('endTime')) cand.endTime = String(p.endTime);
+  const wantPm = has('plannedMinutes');
+
+  /* 固定模式的时间 / 时长优先级（避免“用户输入被旧区间静默覆盖”）：
+     1. 显式给了 plannedMinutes → 以时长为准：保持开始时间，反推结束时间；
+        （同时给了 endTime 时也以时长为准，两个输入矛盾时不让旧值悄悄赢）
+     2. 没给 plannedMinutes → 以区间为准：只改 startTime 或只改 endTime 都保持另一端，重算时长；
+     3. 无法形成合法区间时返回明确错误，不写任何字段。 */
+  if (cand.mode === 'flexible') {
+    cand.startTime = ''; cand.endTime = '';
+    if (wantPm) cand.plannedMinutes = Math.round(Number(p.plannedMinutes)) || 0;
+  } else if (wantPm) {
+    if (!isValidHM(cand.startTime)) return { ok: false, error: '固定模式修改时长需要合法的开始时间' };
+    const pm = Math.round(Number(p.plannedMinutes));
+    if (!Number.isFinite(pm) || pm < 1 || pm > 1440) return { ok: false, error: '计划时长需在 1–1440 分钟之间' };
+    const end = endTimeFromDuration(cand.startTime, pm);
+    if (!end || end === cand.startTime) return { ok: false, error: '该时长无法形成合法的开始/结束区间（需小于 24 小时）' };
+    cand.endTime = end;
+    cand.plannedMinutes = scheduleDuration(cand.startTime, end);
+  } else if (isValidHM(cand.startTime) && isValidHM(cand.endTime) && cand.startTime !== cand.endTime) {
+    cand.plannedMinutes = scheduleDuration(cand.startTime, cand.endTime);
+  } else {
+    cand.plannedMinutes = 0; // 交给 validateScheduleInput 报“固定模式必须填写开始与结束时间”
+  }
+  const errs = validateScheduleInput(cand);
+  if (errs.length) return { ok: false, error: errs[0], errors: errs };
+  if (cand.mode === 'fixed' && cand.date !== s.date && countTaskDaySchedules(s.taskId, cand.date) >= SCHEDULE_LIMITS.perTaskDay) {
+    return { ok: false, error: `同一任务同一天的计划时段已达上限（${SCHEDULE_LIMITS.perTaskDay}）` };
+  }
+  const conflicts = findConflicts(cand);
+  if (conflicts.length && o.allowConflict !== true) {
+    return { ok: false, error: '与已有固定计划时间冲突', conflicts, needsConfirm: true };
+  }
+
+  const noteChanged = has('note') && String(p.note) !== String(s.note || '');
+  const changed = ['date', 'mode', 'startTime', 'endTime', 'plannedMinutes'].filter(k => String(s[k]) !== String(cand[k]));
+  if (!changed.length && !noteChanged) {
+    // P2-1：以前这里会“什么都没改却返回成功”，前端无法分辨是否真的保存了
+    return { ok: false, error: '没有任何改动', noChange: true };
+  }
+  const nowIso = new Date().toISOString();
+  if (changed.length) {
+    const snap = x => ({ date: x.date, mode: x.mode, startTime: x.startTime, endTime: x.endTime, plannedMinutes: x.plannedMinutes });
+    const reason = o.reason || (changed.indexOf('date') >= 0 && changed.length === 1 ? 'userReschedule' : 'userAdjustDuration');
+    s.revisions = (s.revisions || []).concat([{
+      at: nowIso,
+      reason,
+      note: String(o.note || ''),
+      before: snap(s),
+      after: snap(cand)
+    }]).slice(-AUDIT_MAX);
+    s.audit = (s.audit || []).concat([{ at: nowIso, type: 'rescheduled', actor: 'user', detail: { changed, reason } }]).slice(-AUDIT_MAX);
+  }
+  s.date = cand.date; s.mode = cand.mode; s.startTime = cand.startTime; s.endTime = cand.endTime; s.plannedMinutes = cand.plannedMinutes;
+  if (has('note')) s.note = String(p.note);
+  s.updatedAt = nowIso;
+  return { ok: true, schedule: s, conflicts };
+}
+
+/* 状态机：done / undoDone / skip / undoSkip / cancel / restore / revertAutoDone */
+function transitionSchedule(id, action, opts) {
+  const o = opts || {};
+  const s = findSchedule(id);
+  if (!s) return { ok: false, error: '计划不存在' };
+  if (s.orphaned) return { ok: false, error: '原任务已删除，该计划只读' };
+  const task = state.tasks.find(t => t.id === s.taskId);
+  // P2-4：归档 = 冻结。所有状态迁移一律在数据层拦截，不能只靠 UI 隐藏按钮
+  if (task && task.archived) return { ok: false, error: '任务已归档，冻结期间不能修改计划（含完成/跳过/取消/恢复/撤销）' };
+  const taskLinkable = !!(task && !task.done && !task.archived);
+  const nowIso = new Date().toISOString();
+  const pushAudit = (type, detail) => {
+    s.audit = (s.audit || []).concat([{ at: nowIso, type, actor: 'user', detail: detail || {} }]).slice(-AUDIT_MAX);
+  };
+
+  if (action === 'done') {
+    if (s.status !== 'planned') return { ok: false, error: '只有“待执行”的计划可以标记完成' };
+    if (!taskLinkable) return { ok: false, error: task && task.done ? '任务已完成，不能完成计划' : '任务已归档或不存在，不能完成计划' };
+    s.status = 'done'; s.doneAt = nowIso; s.doneVia = 'manual'; s.doneBySessionId = '';
+    s.staleAutoDone = false; s.updatedAt = nowIso;
+    pushAudit('doneManual');
+    return { ok: true, schedule: s };
+  }
+  if (action === 'undoDone') {
+    if (s.status !== 'done') return { ok: false, error: '该计划不是已完成状态' };
+    if (o.confirm !== true) return { ok: false, error: '撤销完成会改变历史完成率，需要确认', needsConfirm: true };
+    s.status = 'planned'; s.doneAt = null; s.doneVia = ''; s.doneBySessionId = '';
+    s.staleAutoDone = false; s.updatedAt = nowIso;
+    pushAudit('undone');
+    return { ok: true, schedule: s };
+  }
+  if (action === 'skip') {
+    if (s.status !== 'planned') return { ok: false, error: '只有“待执行”的计划可以跳过' };
+    s.status = 'skipped'; s.closedAt = nowIso; s.closedBy = 'user'; s.updatedAt = nowIso;
+    pushAudit('skipped');
+    return { ok: true, schedule: s };
+  }
+  if (action === 'undoSkip') {
+    if (s.status !== 'skipped') return { ok: false, error: '该计划不是已跳过状态' };
+    if (scheduleIsDue(s)) return { ok: false, error: '计划所属时段已结束，历史记录已锁定，不能撤销跳过' };
+    if (!taskLinkable) return { ok: false, error: '任务已完成或已归档，不能恢复该计划' };
+    s.status = 'planned'; s.closedAt = null; s.closedBy = ''; s.updatedAt = nowIso;
+    pushAudit('skipUndone');
+    return { ok: true, schedule: s };
+  }
+  if (action === 'cancel') {
+    if (s.status !== 'planned') return { ok: false, error: '只有“待执行”的计划可以取消' };
+    // P2-2：已到期未执行只能“跳过”（计入完成率分母）；取消会把这条从分母里抹掉，等于事后刷完成率
+    if (scheduleIsDue(s)) return { ok: false, error: '计划已到期，未执行请标记为“跳过”；已到期计划不能取消' };
+    if (o.confirm !== true) return { ok: false, error: '取消计划会影响当日完成率统计，需要确认', needsConfirm: true };
+    s.status = 'canceled'; s.closedAt = nowIso; s.closedBy = 'user';
+    // 取消原因：调用方可传具体文案；未传时记 'user'，历史审计与统计都需要它解释“为什么少了这一条”
+    s.cancelReason = (typeof o.reason === 'string' && o.reason.trim()) ? o.reason.trim().slice(0, 200) : 'user';
+    s.updatedAt = nowIso;
+    pushAudit('canceled', { reason: s.cancelReason });
+    return { ok: true, schedule: s };
+  }
+  if (action === 'restore') {
+    if (s.status !== 'canceled' && s.status !== 'skipped') return { ok: false, error: '只有已取消或已跳过的计划可以恢复' };
+    if (scheduleIsDue(s)) return { ok: false, error: '计划所属时段已结束，历史记录已锁定，不能恢复' };
+    if (!taskLinkable) return { ok: false, error: '任务已完成或已归档，不能恢复该计划' };
+    const from = s.status;
+    s.status = 'planned'; s.closedAt = null; s.closedBy = ''; s.cancelReason = '';
+    s.updatedAt = nowIso;
+    pushAudit('restored', { from });
+    return { ok: true, schedule: s };
+  }
+  if (action === 'revertAutoDone') {
+    if (s.status !== 'done' || s.doneVia !== 'autoSessions') return { ok: false, error: '只有“累计专注自动完成”的计划可以撤销自动完成' };
+    s.status = 'planned'; s.doneAt = null; s.doneVia = ''; s.doneBySessionId = '';
+    s.staleAutoDone = false; s.updatedAt = nowIso;
+    pushAudit('autoDoneReverted');
+    return { ok: true, schedule: s };
+  }
+  return { ok: false, error: '未知操作：' + action };
+}
+
+/* 删除计划：已完成禁止删；已跳过属历史禁止删；已到期待执行只能跳过或保留 */
+function deleteSchedule(id) {
+  const s = findSchedule(id);
+  if (!s) return { ok: false, error: '计划不存在' };
+  if (s.orphaned) return { ok: false, error: '原任务已删除，历史计划只读' };
+  const task = state.tasks.find(t => t.id === s.taskId);
+  // P2-4：归档冻结同样覆盖“删除计划”
+  if (task && task.archived) return { ok: false, error: '任务已归档，冻结期间不能删除计划' };
+  if (s.status === 'done') return { ok: false, error: '已完成的计划不能删除；如需修改请先撤销完成' };
+  if (s.status === 'skipped') return { ok: false, error: '已跳过的计划属于历史记录，不能删除' };
+  if (s.status === 'planned' && scheduleIsDue(s)) return { ok: false, error: '已到期的计划不能删除，请改为“跳过”或保留' };
+  const idx = state.schedules.indexOf(s);
+  if (idx < 0) return { ok: false, error: '计划不存在' };
+  state.schedules.splice(idx, 1);
+  return { ok: true };
+}
+
+/* ===== Session ↔ Schedule ===== */
+/* 有效关联的 Session 列表：只认精确 scheduleId、同 id 只计一次、分钟数为正 */
+function appliedSessionsFor(scheduleId) {
+  const seen = new Set();
+  const arr = [];
+  state.sessions.forEach(r => {
+    if (!scheduleId || r.scheduleId !== scheduleId) return;
+    if (!r.id || seen.has(r.id)) return;
+    if (!(Number(r.minutes) > 0)) return;
+    seen.add(r.id);
+    arr.push(r);
+  });
+  arr.sort((a, b) => {
+    const ta = new Date(a.endedAt || a.createdAt || 0).getTime() || 0;
+    const tb = new Date(b.endedAt || b.createdAt || 0).getTime() || 0;
+    return ta - tb;
+  });
+  return arr;
+}
+function scheduleProgress(scheduleId) {
+  return appliedSessionsFor(scheduleId).reduce((a, r) => a + Math.round(Number(r.minutes) || 0), 0);
+}
+/* 删除/编辑专注记录后的统一重算入口：
+   - 旧计划、新计划各重算一次，同一 id 只同步一次；空串/不存在的计划安全跳过
+   - orphaned（原任务已删）与归档任务沿用既有只读/冻结规则，直接跳过重算
+   - 只复用 syncScheduleAfterSession 的既有语义：达标自动完成 / 不足只置 staleAutoDone，
+     不调用 revertAutoDone，不改变已完成计划的 status/doneAt/doneVia/doneBySessionId */
+function resyncSchedulesAfterSessionChange(oldIds, newIds) {
+  const ids = [];
+  (oldIds || []).concat(newIds || []).forEach(id => {
+    if (typeof id === 'string' && id && ids.indexOf(id) < 0) ids.push(id);
+  });
+  const out = [];
+  ids.forEach(id => {
+    const s = findSchedule(id);
+    if (!s) return;                      // 计划已删除：安全跳过
+    if (s.orphaned) return;              // 原任务已删除：计划只读
+    const task = state.tasks.find(t => t.id === s.taskId);
+    if (task && task.archived) return;   // 归档冻结：不改计划状态
+    const r = syncScheduleAfterSession(id);
+    out.push({ scheduleId: id, ok: !!(r && r.ok), progress: r && r.progress, autoDone: !!(r && r.autoDone) });
+  });
+  return out;
+}
+/* 结算后同步：达标自动完成；曾自动完成但进度不足 → 只置提示位，绝不自动回退 */
+function syncScheduleAfterSession(scheduleId) {
+  const s = findSchedule(scheduleId);
+  if (!s) return { ok: false, error: '计划不存在' };
+  if (s.orphaned) return { ok: false, error: '计划所属任务已删除' };
+  // P2-4：归档任务冻结，自动完成也算改状态，必须在数据层拦住
+  const task = state.tasks.find(t => t.id === s.taskId);
+  if (task && task.archived) return { ok: false, error: '任务已归档，冻结期间不能修改计划状态' };
+  const list = appliedSessionsFor(scheduleId);
+  const progress = list.reduce((a, r) => a + Math.round(Number(r.minutes) || 0), 0);
+  const nowIso = new Date().toISOString();
+  if (s.status === 'planned' && progress >= s.plannedMinutes) {
+    let acc = 0, trigger = null;
+    for (const r of list) {
+      acc += Math.round(Number(r.minutes) || 0);
+      if (acc >= s.plannedMinutes) { trigger = r; break; }
+    }
+    s.status = 'done';
+    s.doneVia = 'autoSessions';
+    s.doneBySessionId = trigger ? trigger.id : '';
+    s.doneAt = (trigger && trigger.endedAt) || nowIso;
+    s.staleAutoDone = false;
+    s.updatedAt = nowIso;
+    s.audit = (s.audit || []).concat([{
+      at: nowIso, type: 'doneAuto', actor: 'system',
+      detail: { progress, plannedMinutes: s.plannedMinutes, sessionId: s.doneBySessionId }
+    }]).slice(-AUDIT_MAX);
+    return { ok: true, progress, autoDone: true };
+  }
+  if (s.status === 'done' && s.doneVia === 'autoSessions' && progress < s.plannedMinutes) {
+    s.staleAutoDone = true;   // 只提示，不回退
+  } else if (s.status === 'done' && progress >= s.plannedMinutes) {
+    s.staleAutoDone = false;
+  }
+  return { ok: true, progress, autoDone: false };
+}
+
+/* 误关联纠正：解绑 / 改绑；跨任务改绑必须显式确认，改绑后同步两侧计划进度 */
+function relinkSession(sessionId, scheduleId, opts) {
+  const o = opts || {};
+  const r = state.sessions.find(x => x.id === sessionId);
+  if (!r) return { ok: false, error: '专注记录不存在' };
+  const targetId = String(scheduleId || '');
+  const oldId = r.scheduleId || '';
+  if (oldId === targetId) return { ok: true, unchanged: true, session: r };
+  const nowIso = new Date().toISOString();
+  const detachOld = () => {
+    if (!oldId) return;
+    const old = findSchedule(oldId);
+    if (old) {
+      old.audit = (old.audit || []).concat([{ at: nowIso, type: 'sessionUnlinked', actor: 'user', detail: { sessionId: r.id, to: targetId } }]).slice(-AUDIT_MAX);
+      old.updatedAt = nowIso;
+    }
+    // 先改关联、再重算：否则重算时这条记录仍算在旧计划里，进度不会下降
+    syncScheduleAfterSession(oldId);
+  };
+
+  if (!targetId) {
+    r.scheduleId = '';
+    detachOld();
+    return { ok: true, unlinked: true, session: r };
+  }
+  const s = findSchedule(targetId);
+  if (!s) return { ok: false, error: '计划时段不存在' };
+  if (s.orphaned) return { ok: false, error: '该计划所属任务已删除，不能关联记录' };
+  // 只有“计划中”的时段可以关联：done / skipped / canceled 一律拒绝
+  if (s.status !== 'planned') {
+    const label = s.status === 'done' ? '已完成' : (s.status === 'skipped' ? '已跳过' : (s.status === 'canceled' ? '已取消' : '当前状态'));
+    return { ok: false, error: '只能关联“计划中”的时段，该计划' + label + '，不能关联专注记录' };
+  }
+  const sTask = state.tasks.find(t => t.id === s.taskId);
+  if (!sTask) return { ok: false, error: '该计划所属任务不存在，不能关联记录' };
+  if (sTask.archived) return { ok: false, error: '该计划所属任务已归档，冻结期间不能关联记录' };
+  if (sTask.done) return { ok: false, error: '该计划所属任务已完成，不能再关联记录' };
+  if (s.date !== r.date) return { ok: false, error: '只能关联同一日期的计划时段' };
+  if ((s.taskId || '') !== (r.taskId || '')) {
+    if (r.taskId && o.confirmRetarget !== true) {
+      return { ok: false, error: '该记录属于另一任务，改归属需要确认', needsConfirm: true };
+    }
+    const t = state.tasks.find(x => x.id === s.taskId);
+    r.taskId = s.taskId;
+    r.taskName = (t && t.name) || s.taskName || r.taskName || '';
+    r.subject = (t && t.subject) || s.subject || r.subject || '';
+    r.subjectId = (t && t.subjectId) || s.subjectId || '';
+    s.audit = (s.audit || []).concat([{ at: nowIso, type: 'retarget', actor: 'user', detail: { sessionId: r.id, fromTask: '' } }]).slice(-AUDIT_MAX);
+  }
+  // 先改关联再重算旧计划（oldId 与 targetId 不同），保证旧计划的进度立即下降
+  r.scheduleId = targetId;
+  detachOld();
+  s.audit = (s.audit || []).concat([{ at: nowIso, type: 'sessionLinked', actor: 'user', detail: { sessionId: r.id, minutes: Math.round(Number(r.minutes) || 0) } }]).slice(-AUDIT_MAX);  s.updatedAt = nowIso;
+  const sync = syncScheduleAfterSession(targetId);
+  return { ok: true, session: r, progress: sync.progress, autoDone: !!sync.autoDone };
+}
+
+/* ===== Task ↔ Schedule 联动 ===== */
+/* 计时器是否正在使用某任务（运行中或本轮已开始过，含暂停） */
+function timerUsesTask(taskId) {
+  const t = state.timer;
+  if (!t || !taskId || t.taskId !== taskId) return false;
+  if (t.running) return true;
+  return isRoundStarted(t);
+}
+
+/* 任务完成：已到期 → skipped（分母不变）；未到期 → canceled（不进分母）；当天灵活绝不提前转 skipped */
+function autoCloseByTaskDone(taskId) {
+  const nowIso = new Date().toISOString();
+  let skipped = 0, canceled = 0;
+  state.schedules.filter(s => s.taskId === taskId && s.status === 'planned' && !s.orphaned).forEach(s => {
+    const plan = { date: s.date, mode: s.mode, startTime: s.startTime, endTime: s.endTime, plannedMinutes: s.plannedMinutes };
+    if (scheduleIsDue(s)) {
+      s.status = 'skipped'; s.closedAt = nowIso; s.closedBy = 'taskDone'; skipped++;
+      s.audit = (s.audit || []).concat([{ at: nowIso, type: 'skipped', actor: 'system', detail: { by: 'taskDone', plan } }]).slice(-AUDIT_MAX);
+    } else {
+      s.status = 'canceled'; s.closedAt = nowIso; s.closedBy = 'taskDone'; s.cancelReason = 'taskDone'; canceled++;
+      s.audit = (s.audit || []).concat([{ at: nowIso, type: 'canceled', actor: 'system', detail: { by: 'taskDone', reason: 'taskDone', plan } }]).slice(-AUDIT_MAX);
+    }
+    s.updatedAt = nowIso;
+  });
+  return { skipped, canceled };
+}
+
+/* 归档 / 取消归档：归档=冻结（不动状态、禁新增/改期/启动），正在计时则拒绝 */
+function archiveTask(taskId, archived) {
+  const t = state.tasks.find(x => x.id === taskId);
+  if (!t) return { ok: false, error: '任务不存在' };
+  if (archived && !t.archived && timerUsesTask(taskId)) {
+    return { ok: false, error: '该任务正在被计时器使用，请先结束或取消当前专注再归档' };
+  }
+  t.archived = !!archived;
+  return { ok: true, task: t, frozen: !!archived, planCount: schedulesOfTask(taskId).length };
+}
+
+/* 删除任务：删掉未到期的待执行计划；其余（已完成/已跳过/已到期未处理/已取消）全部 orphaned 保留 + 审计
+   Session 一律原样保留（历史与统计只读） */
+function deleteTask(taskId) {
+  const t = state.tasks.find(x => x.id === taskId);
+  if (!t) return { ok: false, error: '任务不存在' };
+  if (timerUsesTask(taskId)) return { ok: false, error: '该任务正在被计时器使用，请先结束或取消当前专注再删除' };
+  const nowIso = new Date().toISOString();
+  let removed = 0, orphaned = 0, keptCanceled = 0, keptDone = 0, keptSkipped = 0, keptDue = 0;
+  state.schedules = state.schedules.filter(s => {
+    if (s.taskId !== taskId) return true;
+    if (!s.orphaned && s.status === 'planned' && !scheduleIsDue(s)) { removed++; return false; }
+    if (s.status === 'canceled') keptCanceled++;
+    else if (s.status === 'done') keptDone++;
+    else if (s.status === 'skipped') keptSkipped++;
+    else if (s.status === 'planned') keptDue++;
+    s.orphaned = true;
+    s.audit = (s.audit || []).concat([{
+      at: nowIso, type: 'orphaned', actor: 'user',
+      detail: { taskName: t.name, taskId, keptStatus: s.status, plan: { date: s.date, mode: s.mode, startTime: s.startTime, endTime: s.endTime, plannedMinutes: s.plannedMinutes } }
+    }]).slice(-AUDIT_MAX);
+    s.updatedAt = nowIso;
+    orphaned++;
+    return true;
+  });
+  state.tasks = state.tasks.filter(x => x.id !== taskId);
+  if (typeof expandedTaskIds !== 'undefined' && expandedTaskIds.delete) expandedTaskIds.delete(taskId);
+  if (state.timer && state.timer.taskId === taskId) {
+    state.timer.taskId = '';
+    state.timer.scheduleId = '';
+  }
+  return { ok: true, removed, orphaned, keptCanceled, keptDone, keptSkipped, keptDue };
+}
+
+/* 未安排任务判断：存在“未到期且待执行”的计划才算已安排（历史已完成计划不会把任务误判成已安排） */
+function hasFuturePlan(taskId) {
+  return state.schedules.some(s => s.taskId === taskId && s.status === 'planned' && !s.orphaned && !scheduleIsDue(s));
+}
+function unplannedTasks() {
+  return state.tasks.filter(t => !t.done && !t.archived && !hasFuturePlan(t.id));
+}
+
 function save() {
-  localStorage.setItem(KEY, JSON.stringify(state));
+  if (loadFailure) { toast('本地数据损坏，已暂停写入。请先下载损坏数据或导入备份。'); return; }
+  try {
+    localStorage.setItem(KEY, JSON.stringify(state));
+  } catch (e) {
+    toast('保存失败：本地存储空间不足或被浏览器禁用，请先导出 JSON 备份。');
+    return;
+  }
   renderAll();
 }
 function saveQuiet() {
-  localStorage.setItem(KEY, JSON.stringify(state));
+  if (loadFailure) return;
+  try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
 }
 let toastQueue = [], toastBusy = false;
 function toast(s) {
@@ -1749,9 +3756,15 @@ function bindChecks() {
     if (!t) return;
     t.done = !t.done;
     t.completed = t.done ? today() : null;
+    // V1.3：任务完成 → 关闭其未执行计划（已到期转 skipped，未到期转 canceled），历史统计不变
+    const closed = t.done ? autoCloseByTaskDone(t.id) : { skipped: 0, canceled: 0 };
     // 正在专注时把当前关联任务标记完成：计时器不中断，本轮记录仍使用该任务名称
     save();
-    toast(t.done ? '任务已完成，已从关联任务列表隐藏' : '已恢复任务，可重新关联专注');
+    if (t.done && (closed.skipped || closed.canceled)) {
+      toast(`任务已完成，已关闭 ${closed.skipped + closed.canceled} 个未执行计划`);
+    } else {
+      toast(t.done ? '任务已完成，已从关联任务列表隐藏' : '已恢复任务，可重新关联专注');
+    }
   });
 }
 function renderTasks() {
@@ -1805,19 +3818,32 @@ function renderTasks() {
   document.querySelectorAll('[data-archive]').forEach(b => b.onclick = () => {
     const t = state.tasks.find(x => x.id === b.dataset.archive);
     if (!t) return;
-    if (!t.archived && !confirm(`确定归档任务「${t.name}」吗？\n归档后该任务不再出现在「关联任务」列表中，任务内容与历史专注记录会完整保留。`)) return;
-    t.archived = !t.archived;
+    const nextArchived = !t.archived;
+    if (nextArchived && !confirm(`确定归档任务「${t.name}」吗？\n归档后该任务不再出现在「关联任务」列表中，任务内容、计划时段与历史专注记录会完整保留（冻结期间不能新增或修改计划）。`)) return;
+    // V1.3：正在被计时器使用（运行中或本轮已开始）的任务禁止归档
+    const r = archiveTask(t.id, nextArchived);
+    if (!r.ok) { toast(r.error); return; }
     if (state.timer && state.timer.taskId === t.id && !state.timer.running) state.timer.taskId = resolveKeepTaskId(t.id);
     save();
     toast(t.archived ? `已归档「${t.name}」，已从关联任务列表隐藏` : `已取消归档「${t.name}」`);
   });
   document.querySelectorAll('[data-delete]').forEach(b => b.onclick = () => {
-    if (confirm('确定删除这个任务吗？（不会删除已保存的历史专注记录）')) {
-      const delId = b.dataset.delete;
-      state.tasks = state.tasks.filter(t => t.id !== delId);
-      expandedTaskIds.delete(delId);
-      if (state.timer && state.timer.taskId === delId) state.timer.taskId = '';
+    const delId = b.dataset.delete;
+    const t = state.tasks.find(x => x.id === delId);
+    if (!t) return;
+    // V1.3：正在被计时器使用的任务禁止删除
+    if (timerUsesTask(delId)) { toast('该任务正在被计时器使用，请先结束或取消当前专注再删除'); return; }
+    const plans = schedulesOfTask(delId);
+    const future = plans.filter(s => !s.orphaned && s.status === 'planned' && !scheduleIsDue(s));
+    const keep = plans.length - future.length;
+    const extra = plans.length
+      ? `\n将删除 ${future.length} 个未来计划，保留 ${keep} 条历史计划记录（含已完成/已跳过/已取消）用于统计。`
+      : '';
+    if (confirm(`确定删除任务「${t.name}」吗？（不会删除已保存的历史专注记录）` + extra)) {
+      const r = deleteTask(delId);
+      if (!r.ok) { toast(r.error); return; }
       save();
+      toast(r.orphaned ? `已删除任务，保留 ${r.orphaned} 条历史计划` : '已删除任务');
     }
   });
 }
@@ -1888,12 +3914,30 @@ function freshTimer(keepCycle = false) {
     planned: state.settings.focus * 60,
     taskId: '',
     subject: '',
+    scheduleId: '',
     pomodoroCount: prevCount
   };
 }
 if (!state.timer) state.timer = freshTimer(false);
 if (typeof state.timer.pomodoroCount !== 'number') state.timer.pomodoroCount = 0;
 
+/* ========== P0-2：关闭页面期间计时到期的补偿结算 ========== */
+// 只在“专注阶段 + 本应已经结束”时触发；补偿记录的真实结束时刻 = 本轮开始时刻 + 计划时长
+function recoverStaleTimer() {
+  const t = state.timer;
+  if (!t || !t.running || t.mode === 'stopwatch') return false;
+  if (isBreakPhase(t)) return false;
+  if (currentRemaining() > 0) return false;
+  const remainSecAtStart = Number(t.remaining) || 0;
+  const plannedSec = Number(t.planned) || remainSecAtStart;
+  const startedAtMs = Number(t.startedAt);
+  const endAtMs = Number.isFinite(startedAtMs) ? startedAtMs + remainSecAtStart * 1000 : Date.now();
+  // 时长口径：本轮已完成专注 = planned - remainSecAtStart（暂停前已专注的部分）+ remainSecAtStart（本段剩余，假设跑完）
+  // 结果恒等于 planned，与页面内正常到点的结算口径一致；若只记 remaining，会漏掉暂停前已专注的那段。
+  // 结束时刻 = 本次恢复时刻 + 本段剩余时长，不含暂停空档，也不使用“当前时刻”。
+  finishTimer(false, { endAtMs, secs: plannedSec, recovered: true });
+  return true;
+}
 function isBreakPhase(t) { return t.phase === 'break' || t.phase === 'longBreak'; }
 function currentElapsed() {
   const t = state.timer;
@@ -1925,6 +3969,13 @@ function setMode(m) {
 }
 document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => setMode(b.dataset.mode));
 
+/* ========== P0-3：计时页局部渲染 ==========
+   每 500ms 的 tick 只更新文字/进度环/按钮；下拉选项仅在任务或科目真正变化时重建，
+   否则用户正在展开的下拉会被 innerHTML 重建强制关闭。 */
+let _timerTaskSig = null;
+let _timerSubjSig = null;
+let _timerDotsSig = null;
+
 function renderTimer() {
   const t = state.timer;
   mode = t.mode || mode;
@@ -1934,24 +3985,35 @@ function renderTimer() {
   const prevTaskVal = t.taskId || '';
   const curTask = state.tasks.find(tk => tk.id === prevTaskVal);
   // 下拉列表只包含「未完成且未归档」的任务：当前任务一旦被标记完成/归档，立即从列表消失
-  taskSel.innerHTML = '<option value="">自由专注</option>' + getLinkableTasks().map(tk =>
-    `<option value="${escapeHtml(tk.id)}">${escapeHtml(tk.name)}${tk.subject ? ' · ' + escapeHtml(tk.subject) : ''}</option>`
-  ).join('');
+  const linkable = getLinkableTasks();
+  const taskSig = linkable.map(tk => tk.id + '\u0001' + tk.name + '\u0001' + (tk.subject || '')).join('\u0002');
+  if (taskSig !== _timerTaskSig) {
+    _timerTaskSig = taskSig;
+    taskSel.innerHTML = '<option value="">自由专注</option>' + linkable.map(tk =>
+      `<option value="${escapeHtml(tk.id)}">${escapeHtml(tk.name)}${tk.subject ? ' · ' + escapeHtml(tk.subject) : ''}</option>`
+    ).join('');
+  }
   // 下拉只回显“可关联”的任务；本轮已锁定的完成/归档任务不再进下拉，改由只读区域展示
   if (curTask && isTaskLinkable(curTask)) {
-    taskSel.value = curTask.id;
+    if (taskSel.value !== curTask.id) taskSel.value = curTask.id;
   } else {
-    taskSel.value = '';
+    if (taskSel.value !== '') taskSel.value = '';
     if (!curTask && prevTaskVal && state.timer && state.timer.taskId) state.timer.taskId = ''; // 任务已被删除
   }
   renderRoundTask(t, curTask);
 
-  const subjSel = document.getElementById('timerSubject');
-  populateSubjectSelect(subjSel, t.subjectId || t.subject || '', true, '未分类 / 自由专注');
+  // 科目下拉同理：只有科目库或当前选中值变化时才重建
+  const subjVal = t.subjectId || t.subject || '';
+  const subjSig = (state.subjects || []).map(x => x.id + ':' + x.name + ':' + x.color).join('|') + '#' + subjVal;
+  if (subjSig !== _timerSubjSig) {
+    _timerSubjSig = subjSig;
+    const subjSel = document.getElementById('timerSubject');
+    populateSubjectSelect(subjSel, subjVal, true, '未分类 / 自由专注');
+  }
 
   const curSubjName = t.subject || '未分类';
   document.getElementById('timerSubjText').textContent = curSubjName;
-  document.getElementById('timerSubjDot').style.background = getSubjectColor(curSubjName);
+  document.getElementById('timerSubjDot').style.background = getSubjectColor(t.subject);
 
   const ring = document.getElementById('timerRing');
   const inBreak = isBreakPhase(t);
@@ -1975,20 +4037,25 @@ function renderTimer() {
     ring.style.setProperty('--pct', Math.max(0, Math.min(100, (1 - sec / total) * 100)) + '%');
   }
 
-  // 本轮番茄钟进度圆点
+  // 本轮番茄钟进度圆点（只在数量变化时重绘）
   const dotsWrap = document.getElementById('pomoDots');
   const cycleTxt = document.getElementById('pomoCycleText');
   if (mode === 'pomodoro') {
     const every = Math.max(2, Number(state.settings.longEvery) || 4);
     const done = Number(t.pomodoroCount) || 0;
     dotsWrap.style.display = 'flex';
-    dotsWrap.innerHTML = Array.from({ length: every }, (_, i) => `<span class="pomo-dot ${i < done ? 'done' : ''}"></span>`).join('');
+    const dotsSig = every + '#' + done;
+    if (dotsSig !== _timerDotsSig) {
+      _timerDotsSig = dotsSig;
+      dotsWrap.innerHTML = Array.from({ length: every }, (_, i) => `<span class="pomo-dot ${i < done ? 'done' : ''}"></span>`).join('');
+    }
     cycleTxt.textContent = inBreak
       ? (t.phase === 'longBreak' ? `已完成一轮 ${every} 个番茄，长休息结束后重新计数` : `本轮进度 ${done} / ${every}`)
       : `本轮进度 ${done} / ${every}（满 ${every} 个进入长休息）`;
   } else {
     dotsWrap.style.display = 'none';
     cycleTxt.textContent = '';
+    _timerDotsSig = null;
   }
 
   // 按钮状态
@@ -2015,7 +4082,10 @@ document.getElementById('timerTask').onchange = e => {
     renderTimer();
     return;
   }
+  const prevTaskId = state.timer.taskId || '';
   state.timer.taskId = tid;
+  // P2-3：切换任务后旧的计划关联一定不再有效，必须同步清掉，避免结算时写成跨任务关联
+  if (prevTaskId !== tid) state.timer.scheduleId = '';
   if (task && task.subject) { state.timer.subject = task.subject; state.timer.subjectId = task.subjectId || (findSubject(task.subject)?.id || ''); }
   saveQuiet(); renderTimer();
 };
@@ -2037,6 +4107,15 @@ function startPause() {
     return;
   }
   if (!isBreakPhase(t)) {
+    // P2-4：归档任务禁止启动专注——先看下拉里“用户实际选中的任务”，
+    // 否则 resolveKeepTaskId 会把它悄悄降级成自由专注，用户以为在给该任务计时
+    const pickedVal = document.getElementById('timerTask').value || '';
+    const pickedTask = pickedVal ? state.tasks.find(x => x.id === pickedVal) : null;
+    if (pickedTask && pickedTask.archived) {
+      toast('任务已归档，冻结期间不能启动专注');
+      renderTimer();
+      return;
+    }
     if (t.elapsed === 0 && t.remaining <= 0 && t.mode !== 'stopwatch') {
       t.remaining = state.settings.focus * 60;
       t.planned = t.remaining;
@@ -2056,6 +4135,18 @@ function startPause() {
     t.subject = selectedSubject ? selectedSubject.name : '';
     t.subjectId = selectedSubject ? selectedSubject.id : '';
     if (!t.sessionStartAt) t.sessionStartAt = new Date().toISOString();
+    // P2-4：归档任务禁止启动专注（数据层兜底，不能只靠下拉框过滤）
+    const startTask = state.tasks.find(x => x.id === t.taskId);
+    if (startTask && startTask.archived) {
+      toast('任务已归档，冻结期间不能启动专注');
+      renderTimer();
+      return;
+    }
+    // P2-3：计划关联必须与当前任务一致且仍然有效，否则清空（不影响专注本身）
+    if (t.scheduleId) {
+      const plan = state.schedules.find(x => x.id === t.scheduleId);
+      if (!plan || plan.orphaned || plan.status === 'canceled' || (plan.taskId || '') !== (t.taskId || '')) t.scheduleId = '';
+    }
   }
   t.running = true;
   t.startedAt = Date.now();
@@ -2076,7 +4167,7 @@ function exitBreakToFocus(msg) {
   toast(msg || (wasLong ? '长休息结束，已重置本轮番茄计数' : '休息结束，可以开始下一轮专注'));
 }
 
-function finishTimer(manual = false) {
+function finishTimer(manual = false, opts = {}) {
   if (finishingGuard) return;
   finishingGuard = true;
   try {
@@ -2085,8 +4176,12 @@ function finishTimer(manual = false) {
       exitBreakToFocus(t.phase === 'longBreak' ? '长休息结束，已开始新一轮计数' : '休息结束，可以开始下一轮专注');
       return;
     }
-    // 防止在已结束状态重复记录
-    const secs = t.mode === 'stopwatch' ? currentElapsed() : (t.planned || state.settings.focus * 60) - currentRemaining();
+    // P0-2：补偿结算时用“最后一次开始时真正剩余的秒数”计算，而不是整段 planned，
+    // 否则暂停过半后再续跑、随后关闭页面的场景会把时长记多
+    const secsOverride = Number(opts && opts.secs);
+    const secs = Number.isFinite(secsOverride) && secsOverride > 0
+      ? secsOverride
+      : (t.mode === 'stopwatch' ? currentElapsed() : (t.planned || state.settings.focus * 60) - currentRemaining());
     const minutes = Math.floor(secs / 60);
     const keepTask = t.taskId || '', keepSubj = t.subject || '';
     const prevCount = Number(t.pomodoroCount) || 0;
@@ -2095,8 +4190,22 @@ function finishTimer(manual = false) {
       const task = state.tasks.find(x => x.id === keepTask);
       const chosenSubj = keepSubj || (task ? task.subject : '') || '';
       const subjObj = findSubject(chosenSubj);
-      const endDateObj = new Date();
+      // P0-2：支持传入“本轮本应结束的时刻”，用于关闭页面后重开的补偿结算，避免记录跨度失真
+      const endAtMs = Number(opts && opts.endAtMs);
+      const endDateObj = new Date(Number.isFinite(endAtMs) ? endAtMs : Date.now());
       const startDateObj = t.sessionStartAt ? new Date(t.sessionStartAt) : new Date(endDateObj.getTime() - minutes * 60000);
+      // P2-3：只写入“仍然有效且确属本任务”的计划关联。
+      // 计划必须仍为“计划中”：已取消/已跳过/已完成都不能再挂记录；
+      // 也可能在任务中途被切换后残留跨任务 id —— 一律判为无效，绝不猜测。
+      const linkedPlan = t.scheduleId ? state.schedules.find(x => x.id === t.scheduleId) : null;
+      const linkedTask = linkedPlan ? state.tasks.find(x => x.id === linkedPlan.taskId) : null;
+      const linkedSchedule = (linkedPlan
+        && !linkedPlan.orphaned
+        && linkedPlan.status === 'planned'
+        && (linkedPlan.taskId || '') === (keepTask || '')
+        && linkedTask
+        && !linkedTask.done
+        && !linkedTask.archived) ? linkedPlan.id : '';
       state.sessions.push({
         id: uid('ses'),
         date: localDateStr(endDateObj),
@@ -2110,11 +4219,25 @@ function finishTimer(manual = false) {
         startedAt: startDateObj.toISOString(),
         endedAt: endDateObj.toISOString(),
         createdAt: new Date().toISOString(),
-        isManual: false
+        isManual: false,
+        scheduleId: linkedSchedule
       });
+      // 关联了计划时段 → 结算后同步进度（达标自动完成；不足只提示，不回退）
+      if (linkedSchedule) syncScheduleAfterSession(linkedSchedule);
       toast(`已保存 ${minutes} 分钟专注记录${chosenSubj ? '（' + chosenSubj + '）' : ''}`);
     } else if (manual) {
       toast('本次不足 1 分钟，未计入统计');
+    }
+
+    // P0-2：补偿结算后不自动进入休息，直接回到空闲状态，避免隔天重开又启动一次休息倒计时
+    if (opts && opts.recovered) {
+      state.timer = freshTimer(true);
+      state.timer.mode = mode;
+      state.timer.taskId = resolveKeepTaskId(keepTask);
+      state.timer.subject = keepSubj;
+      save();
+      toast('检测到上一轮计时已结束，已按计划结束时刻补记，计时器已回到空闲');
+      return;
     }
 
     // 番茄钟自动进入普通休息 / 长休息倒计时
@@ -2166,14 +4289,34 @@ document.getElementById('resetBtn').onclick = () => {
 
 function tick() {
   const t = state.timer;
+  if (!t) return;
+  // P0-2：休息阶段在关闭页面期间到期，直接回到空闲，不补记任何专注时间
+  if (t.running && isBreakPhase(t) && t.mode !== 'stopwatch' && currentRemaining() <= 0) {
+    exitBreakToFocus('休息已在后台结束，可以开始专注');
+  }
   if (t.running && t.mode !== 'stopwatch' && currentRemaining() <= 0) {
     const wasBreak = isBreakPhase(t);
-    finishTimer(false);
+    // P0-2：页面没关但被休眠/长时间挂起时，也会在很久之后才发现“已到点”。
+    // 与关闭页面重开一样，按“开始时刻 + 本段剩余时长”补记，避免记录跨度被拉长到几小时。
+    const plannedEnd = Number(t.startedAt) + (Number(t.remaining) || 0) * 1000;
+    if (!wasBreak && Number.isFinite(plannedEnd) && Date.now() - plannedEnd > 60000) {
+      finishTimer(false, { endAtMs: plannedEnd, secs: Number(t.planned) || t.remaining, recovered: true });
+    } else {
+      finishTimer(false);
+    }
     if ('Notification' in window && Notification.permission === 'granted') {
-      new Notification('My Tomato', { body: wasBreak ? '休息结束，可以开始下一轮专注了！' : '专注完成，已自动进入休息倒计时！' });
+      // 通知文案必须与结算后的真实状态一致：补偿结算会回到空闲，不会自动进入休息
+      const after = state.timer;
+      const inBreakNow = isBreakPhase(after) && after.running;
+      const body = wasBreak
+        ? '休息结束，可以开始下一轮专注了！'
+        : (inBreakNow ? '专注完成，已自动进入休息倒计时！' : '专注完成，记录已保存，已回到空闲状态。');
+      new Notification('My Tomato', { body });
     }
   }
-  renderTimer();
+  // P0-3：只有计时页处于显示状态时才重绘，避免在其它页面反复重建下拉选项
+  const timerPage = document.getElementById('page-timer');
+  if (timerPage && timerPage.classList.contains('active')) renderTimer();
 }
 
 function syncTimerInputs() {
@@ -2436,7 +4579,20 @@ function renderStats() {
   document.querySelectorAll('[data-edit-rec]').forEach(b => b.onclick = () => openRecordModal(b.dataset.editRec));
   document.querySelectorAll('[data-del-rec]').forEach(b => b.onclick = () => {
     if (confirm('确定删除这条专注记录吗？统计数据将同步更新。')) {
-      state.sessions = state.sessions.filter(r => r.id !== b.dataset.delRec);
+      const delId = b.dataset.delRec;
+      const victim = state.sessions.find(r => r.id === delId);
+      // 与编辑一致的只读保护：计划已 orphaned（原任务已删）或所属任务已归档时禁止删除，
+      // 一律在改动 state.sessions 之前拦截，且不触发 save()
+      const guardSch = (victim && victim.scheduleId) ? findSchedule(victim.scheduleId) : null;
+      if (guardSch) {
+        const guardTask = state.tasks.find(t => t.id === guardSch.taskId);
+        if (guardSch.orphaned) { toast('该记录关联的计划所属任务已删除，计划只读，不能删除这条记录'); return; }
+        if (guardTask && guardTask.archived) { toast('该记录关联的计划所属任务已归档，冻结期间不能删除这条记录'); return; }
+      }
+      // 先记住原关联，再删除，最后按原关联重算（计划不存在/orphaned/归档都会被安全跳过）
+      const oldScheduleId = victim ? (victim.scheduleId || '') : '';
+      state.sessions = state.sessions.filter(r => r.id !== delId);
+      resyncSchedulesAfterSessionChange([oldScheduleId], []);
       save(); toast('记录已删除');
     }
   });
@@ -2548,10 +4704,23 @@ document.getElementById('recordForm').onsubmit = e => {
   };
   if (editId) {
     const old = state.sessions.find(r => r.id === editId);
-    if (old) Object.assign(old, payload);
+    if (!old) { document.getElementById('recordModal').classList.remove('open'); return; }
+    const beforeScheduleId = old.scheduleId || '';
+    // 关联守卫：记录已绑定存在计划时，不允许编辑把它带到别的任务上；
+    // 计划已 orphaned（原任务已删）或所属任务已归档时，记录也不得改动它的进度口径
+    const linkSch = beforeScheduleId ? findSchedule(beforeScheduleId) : null;
+    if (linkSch) {
+      const linkTask = state.tasks.find(t => t.id === linkSch.taskId);
+      if (linkSch.orphaned) { toast('该记录关联的计划所属任务已删除，计划只读，不能编辑这条记录'); return; }
+      if (linkTask && linkTask.archived) { toast('该记录关联的计划所属任务已归档，冻结期间不能编辑这条记录'); return; }
+      if ((linkSch.taskId || '') !== (old.taskId || '')) { toast('该记录与所属计划的任务不一致，已取消保存'); return; }
+    }
+    Object.assign(old, payload);
+    // 编辑不改 scheduleId/taskId，但仍按“旧→新”统一重算（同一 id 只同步一次；悬空/已删计划安全跳过）
+    resyncSchedulesAfterSessionChange([beforeScheduleId], [old.scheduleId || '']);
     toast('专注记录已更新');
   } else {
-    state.sessions.push({ id: uid('ses'), ...payload, taskId: '', createdAt: new Date().toISOString(), isManual: true });
+    state.sessions.push({ id: uid('ses'), ...payload, taskId: '', scheduleId: '', createdAt: new Date().toISOString(), isManual: true });
     toast('补录记录已保存');
   }
   document.getElementById('recordModal').classList.remove('open');
@@ -2619,7 +4788,25 @@ function renderSettings() {
   document.getElementById('defaultFocus').value = state.settings.focus;
   document.getElementById('defaultBreak').value = state.settings.brk;
   document.getElementById('defaultLongBreak').value = state.settings.longBreak;
-  document.getElementById('dataSummary').textContent = `V1.2.6 · ${state.subjects.filter(s => !s.archived).length} 个常用科目（${state.subjects.filter(s => s.archived).length} 已归档） · ${state.tasks.filter(t => !t.archived).length} 个任务（${state.tasks.filter(t => !t.archived && t.done).length} 已完成 · ${state.tasks.filter(t => t.archived).length} 已归档） · ${state.sessions.length} 条专注记录`;
+  document.getElementById('dataSummary').textContent = `V1.3-dev · ${state.subjects.filter(s => !s.archived).length} 个常用科目（${state.subjects.filter(s => s.archived).length} 已归档） · ${state.tasks.filter(t => !t.archived).length} 个任务（${state.tasks.filter(t => !t.archived && t.done).length} 已完成 · ${state.tasks.filter(t => t.archived).length} 已归档） · ${state.sessions.length} 条专注记录`;
+  const schemaEl = document.getElementById('schemaSummary');
+  if (schemaEl) {
+    const planned = state.schedules.filter(s => s.status === 'planned').length;
+    const orphaned = state.schedules.filter(s => s.orphaned).length;
+    const parts = [`Schema v${state.schemaVersion}`, `计划时段 ${state.schedules.length} 条（待执行 ${planned}${orphaned ? ` · 历史只读 ${orphaned}` : ''}）`];
+    if (migrationReport && migrationReport.migrated) parts.push(`已从 v${migrationReport.fromVersion} 迁移`);
+    if (loadFailure && loadFailure.reason === 'txn-cleanup-failed' && migrationReport && migrationReport.migrated) parts.push('迁移已写入并通过校验，仅旧事务标记未清理');
+    if (migrationReport && migrationReport.warnings && migrationReport.warnings.length) parts.push(`${migrationReport.warnings.length} 条提示`);
+    if (loadFailure && loadFailure.kind === 'migrate') parts.push('迁移失败，已暂停写入');
+    if (loadFailure && loadFailure.kind === 'version') parts.push('版本不兼容，已暂停写入');
+    // r7：保护态按原因分类，不再一律报“数据校验未通过”
+    if (loadFailure && loadFailure.reason === 'txn-cleanup-failed') parts.push('事务标记清理失败，已暂停写入');
+    else if (loadFailure && loadFailure.reason === 'txn-mismatch') parts.push('事务标记与主数据不匹配，已暂停写入');
+    else if (loadFailure && loadFailure.reason === 'concurrent-conflict') parts.push('检测到并发修改冲突，已暂停写入');
+    else if (loadFailure && loadFailure.kind === 'corrupt') parts.push('数据校验未通过，已暂停写入');
+    schemaEl.textContent = parts.join(' · ');
+  }
+  refreshMigrateRestoreButton();
 
   const sortedSubjs = [...state.subjects].sort((a, b) => (a.archived ? 1 : 0) - (b.archived ? 1 : 0));
   document.getElementById('subjectMgrList').innerHTML = sortedSubjs.map(s => {
@@ -2743,7 +4930,7 @@ document.getElementById('exportData').onclick = () => {
   const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `MyTomato-V1.2.6-backup-${today()}.json`;
+  a.download = `MyTomato-V1.3-dev-backup-${today()}.json`;
   a.click();
   URL.revokeObjectURL(a.href);
   toast('备份文件已导出');
@@ -2754,51 +4941,321 @@ function refreshPreImportRestoreButton() {
   if (b) b.style.display = localStorage.getItem('myTomato_pre_import_backup') ? 'inline-block' : 'none';
 }
 refreshPreImportRestoreButton();
+
+/* ========== V1.3：迁移前备份的查看与恢复 ========== */
+function latestMigrateBackupKey() {
+  try {
+    const keys = Object.keys(localStorage).filter(k => k.indexOf(MIGRATE_BACKUP_PREFIX) === 0).sort();
+    return keys.length ? keys[keys.length - 1] : '';
+  } catch (_) { return ''; }
+}
+function refreshMigrateRestoreButton() {
+  const b = document.getElementById('restoreMigrateBtn');
+  if (!b) return;
+  const k = latestMigrateBackupKey();
+  b.style.display = k ? 'inline-block' : 'none';
+  b.title = k ? `最近一次迁移前备份：${k.slice(MIGRATE_BACKUP_PREFIX.length)}` : '';
+}
+document.getElementById('restoreMigrateBtn').onclick = () => {
+  const key = latestMigrateBackupKey();
+  if (!key) { toast('没有可恢复的迁移前备份'); refreshMigrateRestoreButton(); return; }
+  let backup = '';
+  try { backup = localStorage.getItem(key) || ''; } catch (_) {}
+  if (!backup) { toast('迁移前备份读取失败'); return; }
+  if (!confirm('将用“迁移前备份”覆盖当前数据。\n该备份为 schema v5，重新打开时会再次迁移到 v6。确定继续吗？')) return;
+  try {
+    const parsed = JSON.parse(backup);
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.tasks) || !Array.isArray(parsed.sessions)) throw new Error('bad backup');
+    // 与“恢复导入前数据”同一套闸门：先完整校验，再走事务写入 + 回读验证，失败不覆盖主数据
+    let next = null;
+    const v = detectVersion(parsed);
+    if (v === SCHEMA_VERSION) {
+      if (!Array.isArray(parsed.schedules)) throw new Error('备份缺少计划数据');
+      const rawCheck = validateRawState(parsed);
+      if (!rawCheck.ok) throw new Error('备份校验失败：' + rawCheck.errors.slice(0, 2).join('；'));
+      next = normalizeState(parsed);
+    } else if (v === 5) {
+      next = migrateV5toV6(parsed);
+      const c = validateState(next);
+      if (!c.ok) throw new Error('备份迁移校验失败：' + c.errors.slice(0, 2).join('；'));
+      assertRawCompliant(next, '备份迁移结果');
+      const d = compareMigration(parsed, next);
+      if (d.length) throw new Error('备份迁移结果不一致：' + d.slice(0, 2).join('；'));
+    } else {
+      throw new Error('备份版本不支持');
+    }
+    const res = commitStateTransaction(next, {});
+    if (!(res && res.ok === true && res.D === true && res.state === 'committed')) {
+      throw new Error((res && res.error) || '事务未确认提交');
+    }
+    location.reload();
+  } catch (e) { toast('迁移前备份已损坏或校验未通过，无法恢复：' + ((e && e.message) || '')); }
+};
 document.getElementById('restorePreImportBtn').onclick = () => {
   const backup = localStorage.getItem('myTomato_pre_import_backup');
   if (!backup) { toast('没有可恢复的导入前备份'); refreshPreImportRestoreButton(); return; }
   if (!confirm('将恢复最近一次导入前的数据，并覆盖当前数据。确定继续吗？')) return;
   try {
     const parsed = JSON.parse(backup);
-    if (!parsed || !Array.isArray(parsed.tasks) || !Array.isArray(parsed.sessions) || !parsed.settings) throw new Error('invalid backup');
-    const normalized = normalizeState(parsed);
-    Object.keys(state).forEach(k => delete state[k]); Object.assign(state, normalized);
-    save(); applyTheme(); syncTimerInputs(); refreshPreImportRestoreButton();
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.tasks)
+      || !Array.isArray(parsed.sessions) || !parsed.settings) throw new Error('备份结构不完整');
+    // 与导入同一套闸门：先校验（v5 走迁移+比对，v6 先验原始记录再归一化），再事务式落盘
+    let next = null;
+    const v = detectVersion(parsed);
+    if (v === SCHEMA_VERSION) {
+      if (!Array.isArray(parsed.schedules)) throw new Error('备份缺少计划数据');
+      const rawCheck = validateRawState(parsed);
+      if (!rawCheck.ok) throw new Error('备份校验失败：' + rawCheck.errors.slice(0, 2).join('；'));
+      next = normalizeState(parsed);
+    } else if (v === 5) {
+      next = migrateV5toV6(parsed);
+      const c = validateState(next);
+      if (!c.ok) throw new Error('备份迁移校验失败：' + c.errors.slice(0, 2).join('；'));
+      assertRawCompliant(next, '备份迁移结果');
+      const d = compareMigration(parsed, next);
+      if (d.length) throw new Error('备份迁移结果不一致：' + d.slice(0, 2).join('；'));
+    } else {
+      throw new Error('备份版本不支持');
+    }
+    const res = commitStateTransaction(next, {});
+    if (!(res && res.ok === true && res.D === true && res.state === 'committed')) {
+      throw new Error((res && res.error) || '事务未确认提交');
+    }
+    renderAll(); applyTheme(); syncTimerInputs();
+    refreshPreImportRestoreButton(); refreshRescueBanner(); refreshMigrateRestoreButton();
     toast('已恢复导入前的数据');
-  } catch (err) { toast('备份损坏，无法恢复'); }
+  } catch (err) { toast('备份损坏或校验失败，无法恢复：' + ((err && err.message) || '')); }
 };
+
 
 document.getElementById('importFile').onchange = async e => {
   const f = e.target.files[0];
-  if (!f) return;
-  try {
-    const raw = JSON.parse(await f.text());
-    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.tasks) || !Array.isArray(raw.sessions) || !raw.settings || typeof raw.settings !== 'object') throw Error('bad format');
-    if (!confirm('导入将覆盖当前数据，建议先导出备份。继续吗？')) return;
-    const previous = JSON.stringify(state);
-    const norm = normalizeState(raw);
-    localStorage.setItem('myTomato_pre_import_backup', previous);
-    try {
-      Object.keys(state).forEach(k => delete state[k]);
-      Object.assign(state, norm);
-      localStorage.setItem(KEY, JSON.stringify(state));
-    } catch (commitError) {
-      Object.keys(state).forEach(k => delete state[k]);
-      Object.assign(state, normalizeState(JSON.parse(previous)));
-      throw commitError;
-    }
-    renderAll(); applyTheme(); syncTimerInputs(); refreshPreImportRestoreButton();
-    toast('数据导入成功');
-  } catch (err) {
-    toast('文件格式不正确，导入失败');
-  }
+  if (!f) { e.target.value = ''; return; }
   e.target.value = '';
+  try {
+    const text = await f.text();
+    let raw;
+    try { raw = JSON.parse(text); }
+    catch (_) { throw new Error('JSON 解析失败'); }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)
+      || !Array.isArray(raw.tasks) || !Array.isArray(raw.sessions)
+      || !raw.settings || typeof raw.settings !== 'object') {
+      throw new Error('缺少 tasks / sessions / settings');
+    }
+
+    // 1) 版本闸门
+    const v = detectVersion(raw);
+    let nextState = null;
+    let importWarnings = [];
+    if (v === SCHEMA_VERSION) {
+      // P1-2：v6 必须自带 schedules 数组；缺失或类型错误一律拒绝，绝不当成“没有计划”静默清空
+      if (!Array.isArray(raw.schedules)) throw new Error('缺少计划数据（schedules 不是数组）');
+      // 先按 Schema 校验原始记录（不先归一化），否则“时长与区间不一致”会被归一化悄悄改成
+      // 一个“合法”的值：界面提示导入成功，用户的原始计划其实已经被改写
+      const rawCheck = validateRawState(raw);
+      if (!rawCheck.ok) throw new Error('数据结构校验失败：' + rawCheck.errors.slice(0, 2).join('；'));
+      if (!confirm('导入将覆盖当前数据，建议先导出备份。继续吗？')) return;
+      nextState = normalizeState(raw);
+      const check = validateState(nextState);
+      if (!check.ok) throw new Error('数据结构校验失败：' + check.errors.slice(0, 2).join('；'));
+      importWarnings = (rawCheck.warnings || []).concat(check.warnings || []);
+    } else if (v === 5) {
+      if (!confirm('该备份为旧版本（v5），导入时会自动升级为 v6（不生成任何计划时段）。\n导入将覆盖当前数据，建议先导出备份。继续吗？')) return;
+      const migrated = migrateV5toV6(raw);
+      const check = validateState(migrated);
+      if (!check.ok) throw new Error('迁移校验失败：' + check.errors.slice(0, 2).join('；'));
+      importWarnings = (check.warnings || []).slice();
+      assertRawCompliant(migrated, '迁移结果');
+      const diffs = compareMigration(raw, migrated);
+      if (diffs.length) throw new Error('迁移结果与原数据不一致：' + diffs.slice(0, 2).join('；'));
+      nextState = migrated;
+    } else {
+      toast(v === null ? '无法识别数据版本，已拒绝导入' : `不支持的数据版本 v${v}，已拒绝导入`);
+      return;
+    }
+
+    // 2) 事务：暂存备份 → 写入 → 回读验证 → 提交内存；失败逐字节恢复
+    const res = commitStateTransaction(nextState, {
+      sourceText: text,
+      previousRaw: loadFailure ? (loadFailure.raw || '') : ''
+    });
+    if (!res.ok || res.state !== 'committed' || res.D !== true) {
+      const tail = (res.state === 'unconfirmed' || res.fatal)
+        ? '（已进入数据保护状态：请先下载救援数据，再用合法备份恢复）'
+        : (res.R ? '（原数据已逐字节恢复）' : '');
+      throw new Error((res.error || '事务未确认提交') + tail);
+    }
+
+    migrationReport = {
+      fromVersion: v, migrated: v === 5, backupKey: '',
+      at: new Date().toISOString(), error: '',
+      warnings: Array.from(new Set(importWarnings.concat(res.warnings || []))).slice(0, 20)
+    };
+    try {
+      window.__mtWarnings = migrationReport.warnings.slice();
+      if (window.__mtWarnings.length) console.warn('[MyTomato] 导入完成，数据提示 ' + window.__mtWarnings.length + ' 项（不阻断、未写入）：', window.__mtWarnings);
+    } catch (_) {}
+    renderAll(); applyTheme(); syncTimerInputs();
+    refreshPreImportRestoreButton(); refreshRescueBanner(); refreshMigrateRestoreButton();
+    toast(`数据导入成功：${state.tasks.length} 个任务 · ${state.sessions.length} 条记录 · ${state.schedules.length} 个计划`
+      + (migrationReport.warnings.length ? `（${migrationReport.warnings.length} 项提示）` : ''));
+  } catch (err) {
+    // 导入失败：保护态只增不减（失败绝不解除已有保护态），并立即刷新保护条提示
+    refreshRescueBanner();
+    toast('导入失败：' + ((err && err.message) || '未知错误'));
+  }
 };
 document.getElementById('clearData').onclick = () => {
+  /* r9（P2-2）：保护态下“普通清空”不得直接删主 KEY。
+     磁盘上那份可能才是唯一可恢复的数据，必须先另存救援副本；副本写不进去就放弃删除。 */
+  if (loadFailure) {
+    if (!confirm('当前处于数据保护态：界面展示的数据与磁盘上保存的数据可能不是同一份。\n清空前会先把“磁盘上当前的数据”另存为救援副本。继续吗？')) return;
+    const keep = preserveDiskMainCopy();
+    if (!keep.ok) {
+      toast('无法为磁盘当前数据创建救援副本，已取消清空（未删除任何数据）');
+      return;
+    }
+    if (!confirm('救援副本已保存（' + (keep.empty ? '磁盘上无主数据' : keep.size + ' 字符') + '）。\n确认清空主数据？此操作仍不可撤销。')) return;
+    try { localStorage.removeItem(KEY); } catch (_) {}
+    location.reload();
+    return;
+  }
   if (confirm('确定清空所有任务、专注记录和设置吗？此操作不可撤销。')) {
     localStorage.removeItem(KEY);
     location.reload();
   }
+};
+
+/* ========== P0-4：损坏保护条交互 ========== */
+/* r7：保护态分类（只影响文案与排查，不参与任何安全判定；
+   所有分类仍然共用同一套“不写入、不覆盖、save 全阻断”的保护条件） */
+const LOAD_FAILURE_LABELS = {
+  'data-corrupt': '数据损坏或结构校验未通过',
+  'txn-mismatch': '事务标记与主数据不匹配',
+  'concurrent-conflict': '并发修改冲突',
+  'txn-cleanup-failed': '事务标记清理失败（数据本身已通过校验）'
+};
+/* 只读描述一份数据的体量与版本，用于区分“保护态保存的”与“磁盘上的” */
+function describeRawData(rawStr) {
+  if (!rawStr) return '空';
+  const size = rawStr.length >= 1024 ? (rawStr.length / 1024).toFixed(1) + ' KB' : rawStr.length + ' 字符';
+  let ver = '不是合法 JSON';
+  try {
+    const p = JSON.parse(rawStr);
+    const v = detectVersion(p);
+    ver = v === null ? '无 schemaVersion' : ('Schema v' + v);
+  } catch (_) {}
+  return size + '，' + ver;
+}
+function refreshRescueBanner() {
+  const el = document.getElementById('dataRescueBanner');
+  if (!el) return;
+  el.hidden = !loadFailure;
+  const recoverBtn = document.getElementById('recoverStaleMarkerBtn');
+  if (recoverBtn) recoverBtn.style.display = (loadFailure && loadFailure.recovery) ? 'inline-block' : 'none';
+  if (!loadFailure) return;
+  const msg = document.getElementById('dataRescueMsg');
+  if (msg) {
+    const label = LOAD_FAILURE_LABELS[loadFailure.reason] || '数据读取异常';
+    const reason = (loadFailure.message || loadFailure.error || '').replace(/\u3002$/, '');
+    let tail;
+    if (loadFailure.kind === 'migrate') tail = '迁移失败不会改变原始数据；请先下载原始数据，确认无误后再决定是否导入备份。';
+    else if (loadFailure.kind === 'version') tail = '当前版本无法安全读写这份数据；请用对应版本打开并导出备份，再通过“导入备份”恢复。';
+    else if (loadFailure.reason === 'txn-cleanup-failed') tail = '迁移已写入并通过校验，失败的是旧事务标记的清理；磁盘主数据未被改动，也未回滚。';
+    else if (loadFailure.reason === 'txn-mismatch') tail = '应用不会为了通过校验而直接删除事务标记。';
+    else if (loadFailure.reason === 'concurrent-conflict') tail = '主数据已偏离该事务记录的导入前快照，可能来自其他标签页；请先核对再决定。';
+    else tail = '在导出或导入前，应用不会写入任何数据。';
+    // P2：三件事必须说清——保护态保存的是哪份、磁盘主 KEY 是哪份、恢复会用哪份
+    let scope;
+    const rawTxt = describeRawData(loadFailure.raw);
+    if (loadFailure.diskReadOk === false) {
+      scope = `保护态保存的是本次加载读到的数据（${rawTxt}）；磁盘主数据当前无法读取。`;
+    } else if ((loadFailure.raw || '') !== (loadFailure.diskRaw || '')) {
+      scope = `注意：保护态保存的是 ${rawTxt}（下载与救援副本用的就是它），磁盘主 KEY 上是另一份 ${describeRawData(loadFailure.diskRaw)}，两者不是同一份数据。`
+        + '“恢复迁移前数据/恢复导入前数据/导入备份”都只会用对应备份或所选文件经事务写入，不会自动合并这两份数据。';
+    } else {
+      scope = `保护态保存的数据与磁盘主 KEY 相同（${rawTxt}）。`;
+    }
+    const rec = loadFailure.recovery
+      ? ' 已确认这是一条迁移遗留的陈旧事务标记：可点“保留当前数据并清理遗留标记”，该操作只清理标记，不改写任何业务数据。'
+      : '';
+    msg.textContent = `【${label}】原因：${reason}。${tail}${scope}${rec}`;
+  }
+}
+function rescueDownload() {
+  const raw = (loadFailure && loadFailure.raw) || '';
+  const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+  const blob = new Blob([raw], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `MyTomato-损坏数据-${stamp}.json`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  toast(raw ? '已下载损坏的原始数据' : '没有可下载的原始数据');
+}
+/* r7：迁移遗留标记的显式恢复入口。
+   执行前重新读取磁盘主 KEY 与事务标记并重放整条证据链：
+   任何一项变化（其他标签页写入、标记被替换/清除、备份不再吻合）都直接取消，
+   不清理标记、不改写数据、不动救援副本。清理仍走 casRemoveMarker 全闸门。 */
+document.getElementById('recoverStaleMarkerBtn').onclick = () => {
+  const rec = loadFailure && loadFailure.recovery;
+  if (!rec) { toast('当前没有可执行的事务标记恢复'); return; }
+  if (!confirm('将清理一条已确认陈旧的事务标记，保留磁盘上现有的 v6 数据。\n该操作只删除标记，不改写任何业务数据。确定继续吗？')) return;
+  let curRaw = '';
+  try { curRaw = localStorage.getItem(KEY) || ''; } catch (e) {
+    toast('读取当前数据失败，已取消恢复（未做任何修改）'); return;
+  }
+  const digest = __mtTxnModule.digest;
+  if (typeof digest !== 'function' || digest(curRaw) !== rec.mainDigest || curRaw.length !== rec.mainLen) {
+    toast('检测到主数据已被修改（可能来自其他标签页），已取消恢复，请刷新后重新判断');
+    return;
+  }
+  let gate = null;
+  try { gate = __mtTxnModule.inspectOnLoad(); } catch (e) { gate = null; }
+  // r9（P1-2）：committed / writing 两种残留都走同一条证据链，但用各自的清理凭据
+  if (!gate || (gate.kind !== 'committed_pending' && gate.kind !== 'writing_orphan')) {
+    toast('事务标记已变化，已取消恢复（未做任何修改）');
+    return;
+  }
+  const proof = detectStaleMarkerAfterMigration(curRaw, gate.marker);
+  if (!proof) {
+    toast('无法再次确认该标记陈旧，已取消恢复（未做任何修改）');
+    return;
+  }
+  let clr = null;
+  try {
+    clr = (proof.markerPhase === 'writing')
+      ? __mtTxnModule.recoveryAuth.clearWriting(proof.markerSnapshot)
+      : __mtTxnModule.recoveryAuth.clearStaleCommittedForMigrationRecover(proof.markerSnapshot);
+  } catch (e) { clr = { ok: false, reason: 'exception:' + ((e && e.message) || e) }; }
+  if (!clr || clr.ok !== true) {
+    toast('清理事务标记未成功（' + ((clr && clr.reason) || '未知原因') + '），数据与救援副本均未改动');
+    return;
+  }
+  toast('已清理那条陈旧事务标记，正在重新加载');
+  setTimeout(() => { location.reload(); }, 600);
+};
+document.getElementById('rescueDownloadBtn').onclick = rescueDownload;
+document.getElementById('rescueImportBtn').onclick = () => document.getElementById('importFile').click();
+document.getElementById('rescueResetBtn').onclick = () => {
+  // r7：残留事务标记时，重置只删主 KEY、不会清除标记，刷新后仍会进保护态；
+  // 这会让用户在“以为在修复”的操作里丢掉磁盘上可能合法的数据，必须先说明。
+  let gateKind = 'absent';
+  try { gateKind = __mtTxnModule.inspectOnLoad().kind; } catch (_) {}
+  if (gateKind !== 'absent') {
+    if (!confirm('本地还残留一条未处理的事务标记。重置只会清空主数据，不会清除该标记，刷新后仍会进入保护态。\n建议先用“保留当前数据并清理遗留标记”或“恢复迁移前数据”。\n仍要继续重置吗？')) return;
+  }
+  if (!confirm('重置会清空当前浏览器中的 My Tomato 数据（救援副本仍保留在本地存储中）。确定继续吗？')) return;
+  if (!confirm('再次确认：清空后无法从应用内恢复，请确认已下载损坏数据或已有可用备份。')) return;
+  /* r9（P2-2）：删除前先把磁盘当前数据另存为救援副本；失败则放弃删除 */
+  const keep = preserveDiskMainCopy();
+  if (!keep.ok) {
+    toast('无法为磁盘当前数据创建救援副本，已取消重置（未删除任何数据）');
+    return;
+  }
+  try { localStorage.removeItem(KEY); } catch (_) {}
+  loadFailure = null;
+  location.reload();
 };
 
 /* ========== 导出统计报告 PNG ========== */
@@ -2823,7 +5280,7 @@ function saveStatsPNG() {
   bg.addColorStop(0, '#1d2b3a'); bg.addColorStop(0.5, '#244855'); bg.addColorStop(1, '#3f4f44');
   x.fillStyle = bg; x.fillRect(0, 0, c.width, c.height);
 
-  x.fillStyle = '#ffffff'; x.font = 'bold 44px sans-serif'; x.fillText('My Tomato V1.2.6', 70, 88);
+  x.fillStyle = '#ffffff'; x.font = 'bold 44px sans-serif'; x.fillText('My Tomato V1.3-dev', 70, 88);
   x.font = '22px sans-serif'; x.fillStyle = 'rgba(255,255,255,0.78)';
   x.fillText(`专注时长分布报告 · ${label}`, 70, 130);
 
@@ -2869,7 +5326,7 @@ function saveStatsPNG() {
   x.fillText(`生成时间：${new Date().toLocaleString('zh-CN')}  ·  数据来自本地真实专注记录`, 70, 910);
 
   const a = document.createElement('a');
-  a.download = `MyTomato-V1.2.6-统计报告-${today()}.png`;
+  a.download = `MyTomato-V1.3-dev-统计报告-${today()}.png`;
   a.href = c.toDataURL('image/png');
   a.click();
   toast('统计图片已生成');
@@ -2888,6 +5345,9 @@ function renderAll() {
 }
 
 applyTheme();
+// P0-2：先处理“关闭页面期间已到期”的计时，再渲染，避免首屏闪一下 00:00 的运行态
+recoverStaleTimer();
+refreshRescueBanner();
 renderAll();
 setInterval(tick, 500);
 checkDue();
