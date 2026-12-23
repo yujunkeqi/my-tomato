@@ -143,6 +143,12 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .plan-check{display:flex;align-items:center;gap:10px;min-height:44px;font-size:13px;font-weight:600}
 .plan-check input{width:22px;height:22px;accent-color:var(--accent)}
 .plan-form-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.plan-rest-days{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.plan-rest-days label{display:flex;align-items:center;gap:5px;min-height:44px;padding:6px 10px;border:1px solid var(--line);border-radius:999px;font-size:13px;font-weight:600}
+.plan-rest-days input{width:20px;height:20px;accent-color:var(--accent)}
+.plan-gen-summary{background:var(--bg);border-radius:12px;padding:12px;font-size:13px;line-height:1.7;margin-top:12px}
+.plan-gen-summary ul{margin:4px 0 0;padding-left:18px}
+.plan-overdue-actions{display:flex;gap:8px;flex-wrap:wrap}
 @media (max-width:640px){.plan-grid{grid-template-columns:1fr}.plan-ratio-row{grid-template-columns:minmax(76px,.8fr) 1fr 1fr}.plan-actions{width:100%}.plan-actions button{flex:1}}
 /* 计划日/周视图与未安排（第二批）：分段切换、日期导航、周格，44px 热区 */
 .plan-view-tabs{display:flex;gap:5px;background:#f2f3f5;border-radius:12px;padding:4px;margin-bottom:14px}
@@ -1226,10 +1232,23 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
     <div class="plan-ratio-row"><span class="plan-subject-name">政治</span>
       <div class="field"><label for="planRatioPolitics">政治日常分钟（0=未启用）</label><input type="number" id="planRatioPolitics" data-plan-ratio="politics" min="0" max="1440" step="10"></div>
       <div class="field"><label for="planSprintRatioPolitics">政治冲刺分钟（0=未启用）</label><input type="number" id="planSprintRatioPolitics" data-plan-sprint-ratio="politics" min="0" max="1440" step="10"></div></div>
+    <div class="field" style="margin-top:12px"><label>每周休息日（生成时跳过，14 天指 14 个学习日）</label>
+      <div class="plan-rest-days" role="group" aria-label="每周休息日多选">
+        <label><input type="checkbox" data-plan-rest-day="1">周一</label>
+        <label><input type="checkbox" data-plan-rest-day="2">周二</label>
+        <label><input type="checkbox" data-plan-rest-day="3">周三</label>
+        <label><input type="checkbox" data-plan-rest-day="4">周四</label>
+        <label><input type="checkbox" data-plan-rest-day="5">周五</label>
+        <label><input type="checkbox" data-plan-rest-day="6">周六</label>
+        <label><input type="checkbox" data-plan-rest-day="0">周日</label>
+      </div>
+      <p class="muted small" style="margin:6px 0 0">默认周日休息，可改；不要全选（全选会按不休息处理）。</p>
+    </div>
+    <label class="plan-check"><input type="checkbox" id="planAdaptive">按近 7 天实际进度调整配比（欠账多排、超额少排）</label>
     <div class="plan-summary" id="planSettingsSummary" aria-live="polite"></div>
     <div class="plan-form-actions">
       <button class="secondary" id="savePlanSettings">保存学习计划设置</button>
-      <button class="primary" data-plan-generate="settings">一键生成接下来 14 天计划</button>
+      <button class="primary" data-plan-generate="settings">一键生成接下来 14 个学习日计划</button>
       <button class="secondary" data-plan-cancel-auto="today">取消未来自动生成计划</button>
     </div>
   </div>
@@ -1354,6 +1373,28 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
       <div class="toolbar" style="justify-content:flex-end;margin-top:14px">
         <button type="button" class="pill" id="closeScheduleModal">取消</button>
         <button type="submit" class="primary" id="schSaveBtn">保存安排</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- 弹窗：一键生成计划确认（起始日 / 休息日 / 自适应配比） -->
+<div class="modal-backdrop" id="generatePlanModal" role="dialog" aria-modal="true" aria-labelledby="generatePlanTitle">
+  <div class="modal-box" tabindex="-1">
+    <h3 id="generatePlanTitle">一键生成计划</h3>
+    <form id="generatePlanForm">
+      <div class="field"><label>从哪天开始</label>
+        <div class="plan-view-tabs" role="group" aria-label="计划生成起始日" style="margin-bottom:0">
+          <button type="button" data-gen-start="today" aria-pressed="true" class="active">从今天开始</button>
+          <button type="button" data-gen-start="tomorrow" aria-pressed="false">从明天开始</button>
+        </div>
+        <p class="muted small" id="genStartHint" style="margin:6px 0 0"></p>
+      </div>
+      <label class="plan-check"><input type="checkbox" id="genAdaptive">按近 7 天实际进度调整配比</label>
+      <div class="plan-gen-summary" id="genPlanSummary" aria-live="polite"></div>
+      <div class="toolbar" style="justify-content:flex-end;margin-top:14px">
+        <button type="button" class="pill" id="closeGeneratePlanModal">取消</button>
+        <button type="submit" class="primary" id="genPlanConfirmBtn">生成 14 个学习日计划</button>
       </div>
     </form>
   </div>
@@ -1813,7 +1854,10 @@ function defaultPlanSettings() {
     sprintEnabled: true,
     sprintEndDate: '2027-01-05', // 自控期末在元旦后、1月6日前，冲刺配比用到该日（含）
     ratios: { math: 180, english: 90, auto: 90, politics: 0 },
-    sprintRatios: { math: 120, english: 30, auto: 210, politics: 0 }
+    sprintRatios: { math: 120, english: 30, auto: 210, politics: 0 },
+    restDays: [0], // 默认周日休息（0=周日…6=周六，JS getDay 口径），设置页可改
+    adaptive: true, // 按近 7 天实际进度调整配比
+    lastShift: null // 最近一次整体推迟记录，供「撤销推迟」持久化恢复
   };
 }
 function normalizePlanSettings(raw) {
@@ -1831,13 +1875,32 @@ function normalizePlanSettings(raw) {
     PLAN_SUBJECTS.forEach(x => { out[x.key] = clampInt(o[x.key], defs[x.key], 0, 1440); });
     return out;
   };
+  const restDays = (() => {
+    if (!Array.isArray(src.restDays)) return d.restDays.slice();
+    const days = [...new Set(src.restDays.filter(v => Number.isInteger(v) && v >= 0 && v <= 6))].sort((a, b) => a - b);
+    return days.length >= 7 ? [] : days; // 全选等于没有学习日，按不休息处理防死循环
+  })();
+  const lastShift = (() => {
+    const ls = src.lastShift;
+    if (!ls || typeof ls !== 'object' || Array.isArray(ls) || !Array.isArray(ls.items)) return null;
+    const items = ls.items.filter(it => it && typeof it === 'object'
+      && typeof it.id === 'string' && it.id.length <= 128
+      && isValidDateStr(it.from) && isValidDateStr(it.to))
+      .slice(0, 5000).map(it => ({ id: it.id, from: it.from, to: it.to }));
+    if (!items.length) return null;
+    return { at: typeof ls.at === 'string' ? ls.at.slice(0, 40) : '',
+      from: isValidDateStr(ls.from) ? ls.from : items[0].from, items };
+  })();
   return {
     examDate: isValidDateStr(src.examDate) ? src.examDate : d.examDate,
     dailyMinutes: clampInt(src.dailyMinutes, d.dailyMinutes, 30, 1440),
     sprintEnabled: src.sprintEnabled === undefined ? d.sprintEnabled : !!src.sprintEnabled,
     sprintEndDate: isValidDateStr(src.sprintEndDate) ? src.sprintEndDate : d.sprintEndDate,
     ratios: ratios(src.ratios, d.ratios),
-    sprintRatios: ratios(src.sprintRatios, d.sprintRatios)
+    sprintRatios: ratios(src.sprintRatios, d.sprintRatios),
+    restDays,
+    adaptive: src.adaptive === undefined ? d.adaptive : !!src.adaptive,
+    lastShift
   };
 }
 
@@ -2407,6 +2470,26 @@ function settingsErrors(st) {
       });
       if (plan.sprintEnabled !== undefined && typeof plan.sprintEnabled !== 'boolean') {
         errors.push('settings.plan.sprintEnabled 不是布尔值');
+      }
+      if (plan.restDays !== undefined) {
+        if (!Array.isArray(plan.restDays) || plan.restDays.length > 7
+            || plan.restDays.some(v => typeof v !== 'number' || !Number.isFinite(v))) {
+          errors.push('settings.plan.restDays 不是星期数组');
+        }
+      }
+      if (plan.adaptive !== undefined && typeof plan.adaptive !== 'boolean') {
+        errors.push('settings.plan.adaptive 不是布尔值');
+      }
+      if (plan.lastShift !== undefined && plan.lastShift !== null) {
+        const ls = plan.lastShift;
+        if (!ls || typeof ls !== 'object' || Array.isArray(ls) || !Array.isArray(ls.items)
+            || ls.items.length > 5000
+            || ls.items.some(it => !it || typeof it !== 'object'
+              || typeof it.id !== 'string' || it.id.length > 128
+              || typeof it.from !== 'string' || it.from.length > 10
+              || typeof it.to !== 'string' || it.to.length > 10)) {
+          errors.push('settings.plan.lastShift 结构不合法');
+        }
       }
       ['ratios', 'sprintRatios'].forEach(k => {
         if (plan[k] === undefined) return;
@@ -4402,12 +4485,81 @@ function planIsSprintDay(dateStr) {
   const plan = getPlanSettings();
   return !!plan.sprintEnabled && isValidDateStr(plan.sprintEndDate) && dateStr <= plan.sprintEndDate;
 }
-/* 某日各科分钟：按配比折算到每日总时长（最大余数法凑整，0 配比恒为 0 不生成） */
-function planAllocationForDate(dateStr) {
+/* 休息日 / 学习日：restDays 为 JS getDay 口径（0=周日…6=周六） */
+const PLAN_REST_LABEL = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+function planRestDaySet(restDays) {
+  const src = Array.isArray(restDays) ? restDays : getPlanSettings().restDays;
+  const days = [...new Set((src || []).filter(v => Number.isInteger(v) && v >= 0 && v <= 6))];
+  return new Set(days.length >= 7 ? [] : days);
+}
+function planIsRestDay(dateStr, restDays) {
+  return isValidDateStr(dateStr) && planRestDaySet(restDays).has(dateObj(dateStr).getDay());
+}
+function planRestDaysText(restDays) {
+  const days = [...planRestDaySet(restDays)].sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7));
+  return days.length ? days.map(d => PLAN_REST_LABEL[d]).join('、') : '无';
+}
+/* 从 start 起的 count 个学习日（跳过休息日，日期跨度顺延）；冲刺分段仍按实际日期判断 */
+function planLearningDates(startDate, count, restDays) {
+  const start = isValidDateStr(startDate) ? startDate : today();
+  const n = Math.min(60, Math.max(1, Math.round(Number(count) || 14)));
+  const rest = planRestDaySet(restDays);
+  const dates = [];
+  let cursor = start, guard = 0;
+  while (dates.length < n && guard++ < n * 7 + 30) {
+    if (!rest.has(dateObj(cursor).getDay())) dates.push(cursor);
+    cursor = addDaysToDateStr(cursor, 1);
+  }
+  return dates;
+}
+/* 生成起始日默认：18:00 后默认明天（今晚来不及学），之前默认今天；弹窗可改 */
+function defaultGenerateStart(now) {
+  const d = now instanceof Date ? now : (Number.isFinite(now) ? new Date(now) : new Date());
+  return d.getHours() >= 18 ? addDaysToDateStr(localDateStr(d), 1) : localDateStr(d);
+}
+/* 按近 7 天实际进度调配比（纯计算、可解释）：
+   - 窗口为 refDate 之前 7 个完整日（不含今天，避免半天数据 skew）；
+   - 每科欠账率 = (计划-实际)/计划，权重系数 = 1 + clamp(欠账率×0.5, -20%, +30%)；
+   - 无计划或无实际数据不调整；配比为 0 的科目不启用（系数恒 1 且权重 0）。 */
+function planAdaptiveAdjustments(refDate) {
+  const ref = isValidDateStr(refDate) ? refDate : today();
+  const from = addDaysToDateStr(ref, -7), to = addDaysToDateStr(ref, -1);
+  const planned = {}, actual = {};
+  PLAN_SUBJECTS.forEach(def => { planned[def.key] = 0; actual[def.key] = 0; });
+  state.schedules.forEach(sc => {
+    if (sc.date < from || sc.date > to || sc.status === 'canceled' || sc.orphaned) return;
+    const def = PLAN_SUBJECTS.find(x => x.subjectName === sc.subject);
+    if (def) planned[def.key] += Number(sc.plannedMinutes) || 0;
+  });
+  segmentsInRange(from, to).forEach(seg => {
+    const def = PLAN_SUBJECTS.find(x => x.subjectName === (seg.session && seg.session.subject));
+    if (def) actual[def.key] += Number(seg.minutes) || 0;
+  });
+  const totalPlanned = Object.values(planned).reduce((a, b) => a + b, 0);
+  const totalActual = Object.values(actual).reduce((a, b) => a + b, 0);
+  const hasData = totalPlanned > 0 && totalActual > 0;
+  const items = PLAN_SUBJECTS.map(def => {
+    const p7 = Math.round(planned[def.key]), a7 = Math.round(actual[def.key]);
+    let factor = 1;
+    if (hasData && p7 > 0) {
+      const debt = (p7 - a7) / p7;
+      factor = 1 + Math.min(0.30, Math.max(-0.20, debt * 0.5));
+    }
+    return { key: def.key, subjectName: def.subjectName, planned7: p7, actual7: a7,
+      factor: Math.round(factor * 1000) / 1000 };
+  });
+  return { from, to, hasData, items,
+    factors: Object.fromEntries(items.map(x => [x.key, x.factor])) };
+}
+/* 某日各科分钟：按配比折算到每日总时长（最大余数法凑整，0 配比恒为 0 不生成）；
+   opts.factors 为自适应权重系数，总时长不变。 */
+function planAllocationForDate(dateStr, opts) {
   const plan = getPlanSettings();
   const sprint = planIsSprintDay(dateStr);
   const src = sprint ? plan.sprintRatios : plan.ratios;
-  const weights = PLAN_SUBJECTS.map(def => ({ def, w: Math.max(0, Number(src[def.key]) || 0) }));
+  const factors = (opts && opts.factors) || {};
+  const weights = PLAN_SUBJECTS.map(def => ({ def,
+    w: Math.max(0, Number(src[def.key]) || 0) * (Number(factors[def.key]) > 0 ? Number(factors[def.key]) : 1) }));
   const totalW = weights.reduce((a, x) => a + x.w, 0);
   if (!totalW) return weights.map(x => ({ key: x.def.key, def: x.def, sprint, minutes: 0,
     taskName: sprint ? x.def.sprintTask : x.def.normalTask }));
@@ -4451,16 +4603,25 @@ function ensurePlanTask(def, taskName, minutes, subject) {
   state.tasks.push(task);
   return { task, created: true };
 }
-/* 一键生成接下来 N 天（默认 14 天，含今天）flexible 计划。
+/* 一键生成接下来 N 个学习日（默认 14，跳过休息日）flexible 计划。
+   opts: { restDays, adaptive }，缺省读 settings.plan；adaptive 开时按近 7 天实际调权重。
    幂等：同一任务同一天已有未取消计划则跳过；不覆盖/不删除任何已有计划。
    只改内存，落盘由调用方 save() 负责（便于测试与失败回滚提示）。 */
-function generateAutoPlan(days, startDate) {
+function generateAutoPlan(days, startDate, opts) {
+  const o = opts || {};
+  const plan = getPlanSettings();
   const n = Math.min(60, Math.max(1, Math.round(Number(days) || 14)));
   const start = isValidDateStr(startDate) ? startDate : today();
-  const out = { ok: true, created: 0, skipped: 0, createdTasks: 0, createdSubjects: 0, errors: [] };
-  for (let i = 0; i < n; i++) {
-    const date = addDaysToDateStr(start, i);
-    planAllocationForDate(date).forEach(item => {
+  const dates = planLearningDates(start, n, o.restDays !== undefined ? o.restDays : plan.restDays);
+  const adaptive = o.adaptive !== undefined ? !!o.adaptive : !!plan.adaptive;
+  const adjustments = adaptive ? planAdaptiveAdjustments(today()) : null;
+  const factors = adjustments && adjustments.hasData ? adjustments.factors : null;
+  const out = { ok: true, created: 0, skipped: 0, createdTasks: 0, createdSubjects: 0, errors: [],
+    startDate: dates[0] || start, endDate: dates[dates.length - 1] || start, dates,
+    restDays: [...planRestDaySet(o.restDays !== undefined ? o.restDays : plan.restDays)],
+    adjustments };
+  dates.forEach(date => {
+    planAllocationForDate(date, { factors }).forEach(item => {
       if (!item.minutes) return; // 配比 0（如政治未启用）不生成
       const subjRes = ensurePlanSubject(item.def);
       if (subjRes.created) out.createdSubjects += 1;
@@ -4474,7 +4635,7 @@ function generateAutoPlan(days, startDate) {
       if (r.ok) out.created += 1;
       else out.errors.push(`${date} ${item.taskName}：${r.error}`);
     });
-  }
+  });
   if (out.errors.length && !out.created) out.ok = false;
   return out;
 }
@@ -4497,12 +4658,66 @@ function overdueSchedules() {
     && (() => { const t = state.tasks.find(x => x.id === sc.taskId); return t && !t.done && !t.archived; })())
     .sort((a, b) => a.date.localeCompare(b.date));
 }
-/* 一键顺延：旧计划 skip（计入完成率分母，不刷率）+ 今天新建同任务同时长计划。
-   今天已有同任务未取消计划时只 skip 旧计划、不重复新建；重复点击幂等。 */
+/* 逾期计划分两类：部分专注（0<已专注<计划）走「结转剩余」，完全未开始走整条顺延；
+   已专注达标但未自动完成的不在此列（结算同步会处理），避免重复结转。 */
+function overduePlanGroups() {
+  const partial = [], unstarted = [];
+  overdueSchedules().forEach(sc => {
+    const progress = scheduleProgress(sc.id);
+    if (progress > 0 && progress < sc.plannedMinutes) {
+      partial.push({ schedule: sc, progress, remaining: sc.plannedMinutes - progress });
+    } else if (progress === 0) unstarted.push(sc);
+  });
+  return { partial, unstarted,
+    remainingMinutes: partial.reduce((a, x) => a + x.remaining, 0) };
+}
+/* 部分完成结转：剩余分钟合并进今天同任务未完成计划（写 audit/revision），
+   无则新建 flexible（note='结转剩余…'）；原计划 skip + closedBy='carryOver' 保留历史。
+   合并/新建失败时不关闭原计划；原计划已 skip 后不再重复结转（幂等）。 */
+function carryOverPartial() {
+  const td = today();
+  const out = { ok: true, carried: 0, merged: 0, created: 0, remainingMinutes: 0, errors: [] };
+  overduePlanGroups().partial.forEach(({ schedule: old, progress, remaining }) => {
+    const target = state.schedules.find(sc => sc.taskId === old.taskId && sc.date === td
+      && sc.status === 'planned' && !sc.orphaned);
+    let placed = false;
+    if (target && target.plannedMinutes + remaining <= 1440) {
+      const before = target.plannedMinutes;
+      const r = updateSchedule(target.id, { plannedMinutes: before + remaining },
+        { allowConflict: true, reason: 'carryOverRemaining',
+          note: `结转剩余 ${remaining} 分钟（原计划 ${old.date}，已专注 ${progress}/${old.plannedMinutes}）` });
+      if (r.ok) {
+        target.audit = (target.audit || []).concat([{ at: new Date().toISOString(),
+          type: 'carryOverIn', actor: 'user',
+          detail: { fromScheduleId: old.id, fromDate: old.date, remaining, before, after: target.plannedMinutes } }]).slice(-AUDIT_MAX);
+        out.merged += 1; placed = true;
+      }
+    }
+    if (!placed) {
+      const r = createSchedule({ taskId: old.taskId, date: td, mode: 'flexible',
+        plannedMinutes: remaining,
+        note: `结转剩余（原计划 ${old.date}，已专注 ${progress}/${old.plannedMinutes}）` });
+      if (!r.ok) { out.errors.push(`${old.taskName || old.taskId}：${r.error}`); return; }
+      out.created += 1; placed = true;
+    }
+    const tr = transitionSchedule(old.id, 'skip');
+    if (!tr.ok) { out.errors.push(`${old.taskName || old.taskId} 关闭旧计划失败：${tr.error}`); return; }
+    old.closedBy = 'carryOver';
+    old.audit = (old.audit || []).concat([{ at: new Date().toISOString(),
+      type: 'carryOver', actor: 'user',
+      detail: { progress, remaining, toDate: td } }]).slice(-AUDIT_MAX);
+    out.carried += 1;
+    out.remainingMinutes += remaining;
+  });
+  if (out.errors.length && !out.carried) out.ok = false;
+  return out;
+}
+/* 一键顺延未开始的逾期计划：旧计划 skip（计入完成率分母，不刷率）+ 今天新建同任务同时长计划。
+   部分专注的走 carryOverPartial，不在此重复处理；今天已有同任务计划时只 skip 旧计划。 */
 function carryOverOverdue() {
   const td = today();
   const out = { ok: true, carried: 0, closedOld: 0, skipped: 0, errors: [] };
-  overdueSchedules().forEach(old => {
+  overduePlanGroups().unstarted.forEach(old => {
     const existsToday = state.schedules.some(sc => sc.taskId === old.taskId
       && sc.date === td && sc.status !== 'canceled');
     if (!existsToday) {
@@ -4721,14 +4936,75 @@ function shiftSchedulesFrom(fromDate, opts) {
   // 按日期倒序移动：后一天先让位，避免移动中与尚未移动的计划误报冲突
   const ordered = pv.movable.slice().sort((a, b) => b.date.localeCompare(a.date)
     || String(b.startTime || '').localeCompare(String(a.startTime || '')));
+  const movedItems = [];
   ordered.forEach(sc => {
+    const fromDate = sc.date;
     const target = addDaysToDateStr(sc.date, 1);
     const r = updateSchedule(sc.id, { date: target },
-      { allowConflict: true, reason: 'shiftAllOneDay', note: '整体推迟一天（原 ' + sc.date + '）' });
-    if (r.ok) out.moved += 1;
-    else out.errors.push(`${sc.date} ${sc.taskName || ''}：${r.error}`);
+      { allowConflict: true, reason: 'shiftAllOneDay', note: '整体推迟一天（原 ' + fromDate + '）' });
+    if (r.ok) { out.moved += 1; movedItems.push({ id: sc.id, from: fromDate, to: target }); }
+    else out.errors.push(`${fromDate} ${sc.taskName || ''}：${r.error}`);
   });
   if (out.errors.length && !out.moved) out.ok = false;
+  // 记录最近一次推迟批次（持久化），供「撤销推迟」精确移回原日期
+  if (movedItems.length) {
+    getPlanSettings().lastShift = { at: new Date().toISOString(), from: pv.from, items: movedItems };
+  }
+  return out;
+}
+/* 撤销最近一次整体推迟：只移回 lastShift 记录的计划且仍停留在推迟后日期的条目；
+   已被改期/完成/跳过/取消/删除的计入 failed 报告，不乱动。固定冲突需确认。
+   全部移回后清除记录；部分失败保留失败条目可重试。 */
+function undoLastShift(opts) {
+  const o = opts || {};
+  const plan = getPlanSettings();
+  const ls = plan.lastShift;
+  const out = { ok: true, moved: 0, failed: 0, conflicts: [], errors: [], total: 0 };
+  if (!ls || !Array.isArray(ls.items) || !ls.items.length) {
+    out.ok = false; out.error = '没有可撤销的整体推迟记录'; return out;
+  }
+  out.total = ls.items.length;
+  const movable = [], failedItems = [];
+  ls.items.forEach(it => {
+    const sc = findSchedule(it.id);
+    const task = sc && state.tasks.find(t => t.id === sc.taskId);
+    if (!sc || sc.orphaned || sc.status !== 'planned' || sc.date !== it.to
+        || !task || task.done || task.archived || scheduleIsDue(sc)) {
+      failedItems.push(it);
+      out.errors.push(`${it.from} ${sc ? (sc.taskName || '') : it.id}：计划已变更或不存在，不能移回`);
+    } else movable.push({ item: it, schedule: sc });
+  });
+  const movableIds = new Set(movable.map(x => x.schedule.id));
+  const unmoved = state.schedules.filter(sc => !movableIds.has(sc.id) && !sc.orphaned && sc.status !== 'canceled');
+  movable.forEach(({ item, schedule: sc }) => {
+    if (sc.mode !== 'fixed') return;
+    unmoved.forEach(other => {
+      if (other.mode !== 'fixed') return;
+      const cStart = scheduleStartMs({ ...sc, date: item.from });
+      const cEnd = scheduleEndMs({ ...sc, date: item.from });
+      const overlap = Math.min(cEnd, scheduleEndMs(other)) - Math.max(cStart, scheduleStartMs(other));
+      if (overlap > 0) out.conflicts.push({ schedule: sc, target: item.from, other,
+        overlapMinutes: Math.round(overlap / 60000) });
+    });
+  });
+  if (out.conflicts.length && o.allowConflict !== true) {
+    out.ok = false; out.needsConfirm = true;
+    out.error = '撤销推迟后与已有固定计划时间冲突';
+    return out;
+  }
+  // 按原日期升序移回：先腾出靠前日期，避免与尚未移回的计划误报冲突
+  movable.sort((a, b) => a.item.from.localeCompare(b.item.from)
+    || String(a.schedule.startTime || '').localeCompare(String(b.schedule.startTime || '')));
+  movable.forEach(({ item, schedule: sc }) => {
+    const r = updateSchedule(sc.id, { date: item.from },
+      { allowConflict: true, reason: 'undoShiftAll', note: '撤销整体推迟（移回 ' + item.from + '）' });
+    if (r.ok) out.moved += 1;
+    else { failedItems.push(item); out.errors.push(`${item.from} ${sc.taskName || ''}：${r.error}`); }
+  });
+  out.failed = failedItems.length;
+  plan.lastShift = failedItems.length
+    ? { at: ls.at, from: ls.from, items: failedItems } : null;
+  if (!out.moved && out.failed) out.ok = false;
   return out;
 }
 
@@ -5177,12 +5453,20 @@ function lastDays(n) {
 function renderTodayPlan() {
   const listEl = document.getElementById('todayPlanList');
   if (!listEl) return;
-  const overdue = overdueSchedules();
+  const overdueGroups = overduePlanGroups();
   const overdueEl = document.getElementById('todayPlanOverdue');
   if (overdueEl) {
-    overdueEl.innerHTML = overdue.length
-      ? `<div class="plan-overdue" role="status"><span>有 ${overdue.length} 条逾期未完成计划</span>
-           <button class="secondary" data-plan-carryover aria-label="把 ${overdue.length} 条逾期计划一键顺延到今天">一键顺延到今天</button></div>`
+    const parts = [];
+    if (overdueGroups.partial.length) {
+      parts.push(`<span>${overdueGroups.partial.length} 条计划学了一部分，还剩 ${fmtMin(overdueGroups.remainingMinutes)}</span>
+        <button class="secondary" data-plan-carry-partial aria-label="把 ${overdueGroups.partial.length} 条部分完成计划的剩余 ${overdueGroups.remainingMinutes} 分钟结转到今天">结转剩余到今天</button>`);
+    }
+    if (overdueGroups.unstarted.length) {
+      parts.push(`<span>${overdueGroups.unstarted.length} 条逾期计划还没开始</span>
+        <button class="secondary" data-plan-carryover aria-label="把 ${overdueGroups.unstarted.length} 条未开始的逾期计划一键顺延到今天">顺延未开始到今天</button>`);
+    }
+    overdueEl.innerHTML = parts.length
+      ? `<div class="plan-overdue" role="status"><div class="plan-overdue-actions">${parts.join('')}</div></div>`
       : '';
   }
   const plans = todaySchedules();
@@ -5196,13 +5480,16 @@ function renderTodayPlan() {
   }
   const shiftCount = shiftPreview(today()).count;
   const autoCount = autoSchedulesFrom(today()).length;
-  const toolbar = (shiftCount || autoCount) ? `<div class="plan-toolbar">
+  const lastShift = getPlanSettings().lastShift;
+  const undoCount = lastShift && Array.isArray(lastShift.items) ? lastShift.items.length : 0;
+  const toolbar = (shiftCount || autoCount || undoCount) ? `<div class="plan-toolbar">
       ${shiftCount ? `<button class="secondary" data-plan-shift="${today()}" aria-label="把今天起 ${shiftCount} 条未完成计划整体推迟一天">整体推迟一天（${shiftCount} 条）</button>` : ''}
+      ${undoCount ? `<button class="secondary" data-plan-undo-shift aria-label="撤销最近一次整体推迟，把 ${undoCount} 条计划移回原日期">撤销推迟（${undoCount} 条）</button>` : ''}
       ${autoCount ? `<button class="pill" data-plan-cancel-auto="${today()}" aria-label="取消今天起 ${autoCount} 条自动生成计划">取消未来自动计划（${autoCount} 条）</button>` : ''}
     </div>` : '';
   if (!plans.length) {
     listEl.innerHTML = `<div class="empty">今天还没有计划。<br>
-      <button class="primary" data-plan-generate="home" style="min-height:44px;margin-top:10px">一键生成接下来 14 天计划</button></div>` + toolbar;
+      <button class="primary" data-plan-generate="home" style="min-height:44px;margin-top:10px">一键生成接下来 14 个学习日计划</button></div>` + toolbar;
     return;
   }
   const statusLabel = { planned: '待完成', done: '已完成', skipped: '已跳过' };
@@ -5224,8 +5511,7 @@ function renderTodayPlan() {
         return `<div class="plan-row ${sc.status === 'done' ? 'is-done' : ''} ${sc.status === 'skipped' ? 'is-skipped' : ''}">
           <div class="plan-main">
             <div class="plan-name">${escapeHtml(sc.taskName || (task && task.name) || '未命名任务')}</div>
-            <div class="plan-meta"><span>计划 ${fmtMin(sc.plannedMinutes)}</span>
-              ${progress ? `<span>已专注 ${fmtMin(progress)}</span>` : ''}
+            <div class="plan-meta"><span>已专注 ${fmtMin(progress)} / 计划 ${fmtMin(sc.plannedMinutes)}</span>
               <span class="tag ${sc.status === 'done' ? 'plan-status-done' : sc.status === 'skipped' ? 'plan-status-skipped' : ''}">${escapeHtml(statusLabel[sc.status] || sc.status)}</span></div>
           </div>
           <div class="plan-actions">
@@ -5290,8 +5576,7 @@ function planRowHTML(sc, dateStr) {
       <div class="plan-name">${escapeHtml(name)}</div>
       <div class="plan-meta">
         <span class="subj-pill"><span class="subj-dot" style="background:${escapeHtml(getSubjectColor(sc.subjectId || sc.subject))}"></span>${escapeHtml(getSubjectDisplayName(sc))}</span>
-        <span>${escapeHtml(modeText)}</span><span>计划 ${fmtMin(sc.plannedMinutes)}</span>
-        ${progress ? `<span>已专注 ${fmtMin(progress)}</span>` : ''}
+        <span>${escapeHtml(modeText)}</span><span>已专注 ${fmtMin(progress)} / 计划 ${fmtMin(sc.plannedMinutes)}</span>
         ${due ? '<span class="tag overdue">已逾期</span>' : ''}
         ${sc.orphaned ? '<span class="tag">原任务已删除</span>' : ''}
         <span class="tag ${sc.status === 'done' ? 'plan-status-done' : sc.status === 'planned' ? '' : 'plan-status-skipped'}">${escapeHtml(PLAN_STATUS_LABEL[sc.status] || sc.status)}</span>
@@ -5319,16 +5604,19 @@ function renderPlanDay() {
     .filter(g => g.items.length);
   const dayShiftCount = dateStr >= today() ? shiftPreview(dateStr).count : 0;
   const dayAutoCount = dateStr >= today() ? autoSchedulesFrom(dateStr).length : 0;
+  const dayLastShift = getPlanSettings().lastShift;
+  const dayUndoCount = dayLastShift && Array.isArray(dayLastShift.items) ? dayLastShift.items.length : 0;
   box.innerHTML = `
-    <div class="plan-day-title">${fmtDateCN(dateStr)} ${weekday}${dateStr === today() ? '（今天）' : ''}</div>
+    <div class="plan-day-title">${fmtDateCN(dateStr)} ${weekday}${dateStr === today() ? '（今天）' : ''}${planIsRestDay(dateStr) ? ' · 休息日' : ''}</div>
     <div class="plan-stat-row" role="group" aria-label="当日计划汇总">
       <div class="plan-stat"><b>${sum.total} 项</b><span>计划（完成 ${sum.done}）</span></div>
       <div class="plan-stat"><b>${fmtMin(sum.plannedMinutes)}</b><span>预计时长</span></div>
       <div class="plan-stat"><b>${fmtMin(sum.actualMinutes)}</b><span>实际学习</span></div>
       <div class="plan-stat"><b>${sum.completion.rate === null ? '—' : Math.round(sum.completion.rate * 100) + '%'}</b><span>完成率</span></div>
     </div>
-    ${(dayShiftCount || dayAutoCount) ? `<div class="plan-toolbar">
+    ${(dayShiftCount || dayAutoCount || dayUndoCount) ? `<div class="plan-toolbar">
       ${dayShiftCount ? `<button class="secondary" data-plan-shift="${dateStr}" aria-label="${escapeHtml((dateStr > today() ? '这一天休息，把' : '把') + fmtDateCN(dateStr) + '起 ' + dayShiftCount + ' 条未完成计划整体推迟一天')}">${dateStr > today() ? '这一天休息，整体推迟一天' : '整体推迟一天'}（${dayShiftCount} 条）</button>` : ''}
+      ${dayUndoCount ? `<button class="secondary" data-plan-undo-shift aria-label="撤销最近一次整体推迟，把 ${dayUndoCount} 条计划移回原日期">撤销推迟（${dayUndoCount} 条）</button>` : ''}
       ${dayAutoCount ? `<button class="pill" data-plan-cancel-auto="${dateStr}" aria-label="取消此日起 ${dayAutoCount} 条自动生成计划">取消此日起自动计划（${dayAutoCount} 条）</button>` : ''}
     </div>` : ''}
     ${pending.length ? pendingGroups.map(g => {
@@ -5723,6 +6011,55 @@ document.addEventListener('click', e => {
   const tid = btn.dataset.expandTask;
   if (willShow) expandedTaskIds.add(tid); else expandedTaskIds.delete(tid);
 });
+/* 一键生成确认弹窗：起始日（18:00 后默认明天）、休息日、自适应配比预览 */
+let genStartChoice = 'today';
+function generateStartDate() {
+  return genStartChoice === 'tomorrow' ? addDaysToDateStr(today(), 1) : today();
+}
+function renderGeneratePlanSummary() {
+  const plan = getPlanSettings();
+  document.querySelectorAll('[data-gen-start]').forEach(b => {
+    const active = b.dataset.genStart === genStartChoice;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-pressed', String(active));
+  });
+  const hint = document.getElementById('genStartHint');
+  if (hint) hint.textContent = new Date().getHours() >= 18
+    ? '现在已过 18:00，默认从明天开始；也可以改回今天。'
+    : '默认从今天开始；今晚来不及学可选明天。';
+  const start = generateStartDate();
+  const dates = planLearningDates(start, 14, plan.restDays);
+  const adaptiveOn = !!document.getElementById('genAdaptive').checked;
+  const lines = [
+    `生成 14 个学习日：${fmtDateCN(dates[0])} 至 ${fmtDateCN(dates[dates.length - 1])}，每日 ${plan.dailyMinutes} 分钟。`,
+    `每周休息日：${planRestDaysText(plan.restDays)}（休息日不排计划，日期自动顺延；可在设置页修改）。`,
+    plan.sprintEnabled
+      ? `冲刺期（至 ${plan.sprintEndDate}）自控优先，之后切日常配比。` : '按日常配比安排。',
+    '已有同一任务同一天的计划会跳过，不会覆盖或删除任何已有计划。'
+  ];
+  if (adaptiveOn) {
+    const adj = planAdaptiveAdjustments(today());
+    if (!adj.hasData) {
+      lines.push('近 7 天没有足够的计划/专注数据，本次不调整配比。');
+    } else {
+      const base = planAllocationForDate(dates[0]);
+      const adjusted = planAllocationForDate(dates[0], { factors: adj.factors });
+      const changed = adjusted.filter((x, i) => x.minutes !== base[i].minutes)
+        .map((x, i) => `${x.def.subjectName} ${base[adjusted.indexOf(x)].minutes}→${x.minutes} 分钟`);
+      lines.push(`按近 7 天实际调整（${fmtDateCN(adj.from)} 至 ${fmtDateCN(adj.to)}，总时长不变）`
+        + (changed.length ? `，首日：${changed.join('，')}。` : '，首日配比无变化。'));
+    }
+  }
+  const box = document.getElementById('genPlanSummary');
+  if (box) box.innerHTML = lines.map(x => `<div>${escapeHtml(x)}</div>`).join('');
+}
+function openGeneratePlanModal() {
+  genStartChoice = defaultGenerateStart() === today() ? 'today' : 'tomorrow';
+  const adaptiveBox = document.getElementById('genAdaptive');
+  if (adaptiveBox) adaptiveBox.checked = !!getPlanSettings().adaptive;
+  renderGeneratePlanSummary();
+  openModal('generatePlanModal', 'genPlanConfirmBtn');
+}
 /* 自动安排按钮（事件委托）：生成前确认说明范围，绝不覆盖已有计划 */
 function readPlanSettingsForm() {
   const num = id => document.getElementById(id).value;
@@ -5731,12 +6068,31 @@ function readPlanSettingsForm() {
     dailyMinutes: num('planDailyMinutes'),
     sprintEnabled: !!document.getElementById('planSprintEnabled').checked,
     sprintEndDate: document.getElementById('planSprintEndDate').value,
-    ratios: {}, sprintRatios: {}
+    ratios: {}, sprintRatios: {},
+    restDays: [...document.querySelectorAll('[data-plan-rest-day]:checked')]
+      .map(inp => Number(inp.dataset.planRestDay)),
+    adaptive: !!document.getElementById('planAdaptive').checked,
+    lastShift: getPlanSettings().lastShift // 表单不编辑推迟记录，保存设置时保留
   };
   document.querySelectorAll('[data-plan-ratio]').forEach(inp => { plan.ratios[inp.dataset.planRatio] = inp.value; });
   document.querySelectorAll('[data-plan-sprint-ratio]').forEach(inp => { plan.sprintRatios[inp.dataset.planSprintRatio] = inp.value; });
   return normalizePlanSettings(plan);
 }
+document.getElementById('generatePlanForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const adaptiveOn = !!document.getElementById('genAdaptive').checked;
+  getPlanSettings().adaptive = adaptiveOn; // 记住本次选择，下次默认一致
+  const r = generateAutoPlan(14, generateStartDate(), { adaptive: adaptiveOn });
+  if (!save()) return;
+  closeModal('generatePlanModal');
+  toast(r.created
+    ? `已生成 ${r.created} 条计划（${fmtDateCN(r.startDate)} 至 ${fmtDateCN(r.endDate)}）${r.skipped ? `，跳过已有 ${r.skipped} 条` : ''}`
+    : (r.skipped ? '这 14 个学习日已有计划，没有重复生成' : '没有生成计划，请检查配比是否都为 0'));
+});
+document.getElementById('genAdaptive').addEventListener('change', renderGeneratePlanSummary);
+document.getElementById('generatePlanModal').addEventListener('click', e => {
+  if (e.target === e.currentTarget) closeModal('generatePlanModal');
+});
 document.addEventListener('click', e => {
   const t = e.target;
   if (!t || !t.closest) return;
@@ -5747,21 +6103,49 @@ document.addEventListener('click', e => {
       // 每日总时长与首页「今日学习目标」保持同一口径，避免一个 4 小时一个 6 小时
       state.settings.dailyGoal = Math.min(24, Math.max(0.5, state.settings.plan.dailyMinutes / 60));
     }
-    const plan = getPlanSettings();
-    const sprintNote = plan.sprintEnabled
-      ? `冲刺期（至 ${plan.sprintEndDate}）自控优先，之后切日常配比。` : '按日常配比安排。';
-    if (!confirm(`将按每日 ${plan.dailyMinutes} 分钟生成接下来 14 天（含今天）的灵活计划。\n${sprintNote}\n已有同一任务同一天的计划会跳过，不会覆盖或删除任何已有计划。继续吗？`)) return;
-    const r = generateAutoPlan(14, today());
+    openGeneratePlanModal();
+    return;
+  }
+  const genStartBtn = t.closest('[data-gen-start]');
+  if (genStartBtn) {
+    genStartChoice = genStartBtn.dataset.genStart === 'tomorrow' ? 'tomorrow' : 'today';
+    renderGeneratePlanSummary();
+    return;
+  }
+  if (t.closest('#closeGeneratePlanModal')) { closeModal('generatePlanModal'); return; }
+  if (t.closest('[data-plan-carry-partial]')) {
+    const groups = overduePlanGroups();
+    if (!groups.partial.length) return;
+    if (!confirm(`把 ${groups.partial.length} 条部分完成计划的剩余 ${groups.remainingMinutes} 分钟结转到今天？\n剩余时长会合并进今天同任务计划（没有则新建），原计划标记已跳过保留历史。`)) return;
+    const r = carryOverPartial();
     if (!save()) return;
-    toast(r.created
-      ? `已生成 ${r.created} 条计划${r.skipped ? `，跳过已有 ${r.skipped} 条` : ''}，去首页看今日计划`
-      : (r.skipped ? `接下来 14 天已有计划（跳过 ${r.skipped} 条），没有重复生成` : '没有生成计划，请检查配比是否都为 0'));
+    toast(r.carried
+      ? `已结转 ${r.carried} 条剩余共 ${fmtMin(r.remainingMinutes)} 到今天`
+      : '结转失败：' + (r.errors[0] || '请稍后重试'));
+    return;
+  }
+  const undoShiftBtn = t.closest('[data-plan-undo-shift]');
+  if (undoShiftBtn && !undoShiftBtn.disabled) {
+    const ls = getPlanSettings().lastShift;
+    if (!ls || !ls.items.length) { toast('没有可撤销的整体推迟记录'); return; }
+    if (!confirm(`撤销最近一次整体推迟，把 ${ls.items.length} 条计划移回原日期？\n已被改期、完成、跳过或取消的计划不会移回，会在结果中报告。`)) return;
+    let r = undoLastShift();
+    if (!r.ok && r.needsConfirm) {
+      const lines = r.conflicts.slice(0, 5).map(c =>
+        `${fmtDateCN(c.target)} ${c.schedule.startTime}–${c.schedule.endTime}「${c.schedule.taskName || ''}」与「${c.other.taskName || ''}」重叠 ${c.overlapMinutes} 分钟`);
+      if (!confirm(`撤销推迟后与已有固定计划时间冲突，不会静默覆盖：\n${lines.join('\n')}${r.conflicts.length > 5 ? `\n等共 ${r.conflicts.length} 处冲突` : ''}\n仍要撤销吗？`)) return;
+      r = undoLastShift({ allowConflict: true });
+    }
+    if (!save()) return;
+    toast(r.moved
+      ? `已撤销推迟，${r.moved} 条计划移回原日期${r.failed ? `，${r.failed} 条已变更未能移回` : ''}`
+      : '撤销失败：' + (r.error || r.errors[0] || '请稍后重试'));
     return;
   }
   if (t.closest('[data-plan-carryover]')) {
-    const n = overdueSchedules().length;
+    const n = overduePlanGroups().unstarted.length;
     if (!n) return;
-    if (!confirm(`将 ${n} 条逾期计划顺延到今天？\n旧计划会标记为已跳过保留历史，今天新建同任务同时长计划。`)) return;
+    if (!confirm(`将 ${n} 条还没开始的逾期计划顺延到今天？\n旧计划会标记为已跳过保留历史，今天新建同任务同时长计划。学了一部分的计划请用「结转剩余」。`)) return;
     const r = carryOverOverdue();
     if (!save()) return;
     toast(r.carried || r.closedOld
@@ -7151,6 +7535,11 @@ function renderSettings() {
     setValueIfNotFocused('planSprintEndDate', plan.sprintEndDate);
     const sprintBox = document.getElementById('planSprintEnabled');
     if (sprintBox && document.activeElement !== sprintBox) sprintBox.checked = !!plan.sprintEnabled;
+    document.querySelectorAll('[data-plan-rest-day]').forEach(inp => {
+      if (document.activeElement !== inp) inp.checked = plan.restDays.includes(Number(inp.dataset.planRestDay));
+    });
+    const adaptiveBox = document.getElementById('planAdaptive');
+    if (adaptiveBox && document.activeElement !== adaptiveBox) adaptiveBox.checked = !!plan.adaptive;
     const ratioIds = { math: 'Math', english: 'English', auto: 'Auto', politics: 'Politics' };
     PLAN_SUBJECTS.forEach(def => {
       setValueIfNotFocused('planRatio' + ratioIds[def.key], plan.ratios[def.key]);
@@ -7161,7 +7550,9 @@ function renderSettings() {
       const daysLeft = Math.round((dateObj(plan.examDate) - dateObj(today())) / 86400000);
       summaryEl.textContent = `初试 ${plan.examDate}${daysLeft >= 0 ? `（还有 ${daysLeft} 天）` : ''} · 每日 ${plan.dailyMinutes} 分钟`
         + (plan.sprintEnabled ? ` · 冲刺期至 ${plan.sprintEndDate}` : ' · 未开启冲刺期')
-        + (plan.ratios.politics > 0 ? ' · 政治已启用' : ' · 政治未启用（配比 0）');
+        + (plan.ratios.politics > 0 ? ' · 政治已启用' : ' · 政治未启用（配比 0）')
+        + ` · 休息日 ${planRestDaysText(plan.restDays)}`
+        + (plan.adaptive ? ' · 自适应配比开' : ' · 自适应配比关');
     }
   }
   document.getElementById('dataSummary').textContent = `V1.3-dev · ${state.subjects.filter(s => !s.archived).length} 个常用科目（${state.subjects.filter(s => s.archived).length} 已归档） · ${state.tasks.filter(t => !t.archived).length} 个任务（${state.tasks.filter(t => !t.archived && t.done).length} 已完成 · ${state.tasks.filter(t => t.archived).length} 已归档） · ${state.sessions.length} 条专注记录`;

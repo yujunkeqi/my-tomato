@@ -1592,6 +1592,7 @@ const tests = `
 
     // 整体推迟 14 天：间隔/时长保留，今天清空，尾部多出一天，写 revisions
     resetPlanState();
+    state.settings.plan.restDays = []; // 本组测连续日推迟，休息日另有专测
     state.settings.plan.sprintEndDate = addDaysToDateStr(today(), 6);
     generateAutoPlan(14, today());
     const sprintLastAuto = state.schedules.find(sc => sc.date === addDaysToDateStr(today(), 6)
@@ -1617,6 +1618,7 @@ const tests = `
 
     // 某天休息：从未来某日起推迟，之前不动
     resetPlanState();
+    state.settings.plan.restDays = [];
     generateAutoPlan(14, today());
     const restDay = addDaysToDateStr(today(), 3);
     const restRes = shiftSchedulesFrom(restDay);
@@ -1704,6 +1706,202 @@ const tests = `
     })());
 
 
+    // ===== 自适应调整批：起始日 / 休息日 / 结转剩余 / 配比调整 / 撤销推迟 =====
+    // 起始日默认：18:00 界
+    ok('自适应 17:59 默认今天开始',
+      defaultGenerateStart(new Date(2026, 11, 23, 17, 59)) === '2026-12-23');
+    ok('自适应 18:00 默认明天开始',
+      defaultGenerateStart(new Date(2026, 11, 23, 18, 0)) === '2026-12-24');
+    ok('自适应 上午默认今天开始',
+      defaultGenerateStart(new Date(2026, 11, 23, 9, 0)) === '2026-12-23');
+    // 休息日默认周日 + 旧设置兼容补默认
+    ok('自适应 默认周日休息且自适应开',
+      JSON.stringify(defaultPlanSettings().restDays) === '[0]'
+      && defaultPlanSettings().adaptive === true
+      && defaultPlanSettings().lastShift === null);
+    const oldPlanNorm = normalizePlanSettings({ dailyMinutes: 360 });
+    ok('自适应 旧 plan 设置补休息日/自适应/推迟记录默认',
+      JSON.stringify(oldPlanNorm.restDays) === '[0]' && oldPlanNorm.adaptive === true
+      && oldPlanNorm.lastShift === null);
+    ok('自适应 休息日全选按不休息处理',
+      normalizePlanSettings({ restDays: [0,1,2,3,4,5,6] }).restDays.length === 0
+      && normalizePlanSettings({ restDays: [0,0,9,'x',3] }).restDays.join(',') === '0,3');
+    const evilRest = clone(oldNorm); evilRest.settings.plan = { ...defaultPlanSettings(), restDays: 'sun' };
+    ok('自适应 restDays 非数组被原始校验拒绝', !validateRawState(evilRest).ok);
+    // 14 个学习日跳过周日：2026-12-24(周四)起，跳过 12-27、01-03 两个周日，至 01-08
+    const learnDates = planLearningDates('2026-12-24', 14, [0]);
+    ok('自适应 14 学习日跳过周日且跨度顺延',
+      learnDates.length === 14 && learnDates[0] === '2026-12-24'
+      && learnDates[learnDates.length - 1] === '2027-01-08'
+      && !learnDates.includes('2026-12-27') && !learnDates.includes('2027-01-03'));
+    ok('自适应 起始日是休息日自动顺延到下一学习日',
+      planLearningDates('2026-12-27', 1, [0])[0] === '2026-12-28');
+    // 生成跳过休息日 + 冲刺跨界仍按实际日期
+    resetPlanState();
+    const genRest = generateAutoPlan(14, '2026-12-24', { adaptive: false });
+    ok('自适应 生成 14 学习日共 42 条且周日无计划',
+      genRest.created === 42 && genRest.endDate === '2027-01-08'
+      && !state.schedules.some(sc => sc.date === '2026-12-27' || sc.date === '2027-01-03'));
+    ok('自适应 休息日跨冲刺界配比分段不变',
+      state.schedules.find(sc => sc.date === '2027-01-05' && sc.subject === '自动控制原理').plannedMinutes === 210
+      && state.schedules.find(sc => sc.date === '2027-01-06' && sc.subject === '自动控制原理').plannedMinutes === 90);
+    // 部分完成结转：合并进今天同任务计划
+    resetPlanState();
+    const ct = ensurePlanTask(PLAN_SUBJECTS[0], '数学二·极限（武忠祥）', 120,
+      ensurePlanSubject(PLAN_SUBJECTS[0]).subject).task;
+    const partialOld = createSchedule({ taskId: ct.id, date: addDaysToDateStr(today(), -1),
+      mode: 'flexible', plannedMinutes: 120 }).schedule;
+    state.sessions.push({ id: 'sess_partial', date: addDaysToDateStr(today(), -1), minutes: 50,
+      mode: 'pomodoro', taskId: ct.id, subject: '数学二', subjectId: ct.subjectId,
+      taskName: ct.name, scheduleId: partialOld.id, createdAt: new Date().toISOString() });
+    const todayPlan = createSchedule({ taskId: ct.id, date: today(), mode: 'flexible',
+      plannedMinutes: 120, note: '自动安排' }).schedule;
+    const unstartedOld = createSchedule({ taskId: ct.id, date: addDaysToDateStr(today(), -2),
+      mode: 'flexible', plannedMinutes: 90 }).schedule;
+    const groups1 = overduePlanGroups();
+    ok('自适应 逾期分部分完成与未开始两类',
+      groups1.partial.length === 1 && groups1.partial[0].remaining === 70
+      && groups1.unstarted.length === 1 && groups1.remainingMinutes === 70);
+    const carryP = carryOverPartial();
+    ok('自适应 结转剩余合并进今天计划 120→190',
+      carryP.ok && carryP.carried === 1 && carryP.merged === 1 && carryP.created === 0
+      && findSchedule(todayPlan.id).plannedMinutes === 190);
+    ok('自适应 结转原计划 skip 且 closedBy=carryOver 保留历史',
+      findSchedule(partialOld.id).status === 'skipped'
+      && findSchedule(partialOld.id).closedBy === 'carryOver'
+      && findSchedule(partialOld.id).audit.some(a => a.type === 'carryOver'));
+    ok('自适应 结转写合并 audit/revision',
+      findSchedule(todayPlan.id).audit.some(a => a.type === 'carryOverIn')
+      && findSchedule(todayPlan.id).revisions.some(r => r.reason === 'carryOverRemaining'));
+    const carryP2 = carryOverPartial();
+    ok('自适应 重复结转幂等且未开始计划不受影响',
+      carryP2.carried === 0 && findSchedule(todayPlan.id).plannedMinutes === 190
+      && findSchedule(unstartedOld.id).status === 'planned');
+    // 部分完成结转：今天无同任务计划时新建
+    resetPlanState();
+    const ct2 = ensurePlanTask(PLAN_SUBJECTS[1], '英语二·单词', 30,
+      ensurePlanSubject(PLAN_SUBJECTS[1]).subject).task;
+    const partialOld2 = createSchedule({ taskId: ct2.id, date: addDaysToDateStr(today(), -1),
+      mode: 'flexible', plannedMinutes: 30 }).schedule;
+    state.sessions.push({ id: 'sess_partial2', date: addDaysToDateStr(today(), -1), minutes: 10,
+      mode: 'pomodoro', taskId: ct2.id, subject: '英语二', subjectId: ct2.subjectId,
+      taskName: ct2.name, scheduleId: partialOld2.id, createdAt: new Date().toISOString() });
+    const carryP3 = carryOverPartial();
+    const createdCarry = state.schedules.find(sc => sc.date === today() && sc.status === 'planned');
+    ok('自适应 结转无今日计划时新建剩余 20 分钟',
+      carryP3.created === 1 && createdCarry && createdCarry.plannedMinutes === 20
+      && createdCarry.note.indexOf('结转剩余') === 0);
+    // 未开始不走结转、整条顺延不处理部分完成
+    resetPlanState();
+    const ct3 = ensurePlanTask(PLAN_SUBJECTS[0], '数学二·极限（武忠祥）', 120,
+      ensurePlanSubject(PLAN_SUBJECTS[0]).subject).task;
+    const partialOnly = createSchedule({ taskId: ct3.id, date: addDaysToDateStr(today(), -1),
+      mode: 'flexible', plannedMinutes: 120 }).schedule;
+    state.sessions.push({ id: 'sess_partial3', date: addDaysToDateStr(today(), -1), minutes: 60,
+      mode: 'pomodoro', taskId: ct3.id, subject: '数学二', subjectId: ct3.subjectId,
+      taskName: ct3.name, scheduleId: partialOnly.id, createdAt: new Date().toISOString() });
+    const carryUnstartedOnly = carryOverOverdue();
+    ok('自适应 整条顺延不处理部分完成计划',
+      carryUnstartedOnly.carried === 0 && carryUnstartedOnly.closedOld === 0
+      && findSchedule(partialOnly.id).status === 'planned');
+    renderTodayPlan();
+    const overdueHtml = document.getElementById('todayPlanOverdue').innerHTML;
+    ok('自适应 首页逾期区显示结转剩余入口',
+      overdueHtml.includes('data-plan-carry-partial') && overdueHtml.includes('结转剩余'));
+    // 配比调整：无数据不调整
+    resetPlanState();
+    const adjNone = planAdaptiveAdjustments(today());
+    ok('自适应 无近7天数据不调整配比',
+      adjNone.hasData === false
+      && adjNone.items.every(x => x.factor === 1));
+    // 欠账上调封顶 +30%、超额下调封底 -20%、总时长不变
+    resetPlanState();
+    state.settings.plan.sprintEnabled = false;
+    const at = ensurePlanTask(PLAN_SUBJECTS[0], '数学二·基础阶段（武忠祥）', 180,
+      ensurePlanSubject(PLAN_SUBJECTS[0]).subject).task;
+    const ae = ensurePlanTask(PLAN_SUBJECTS[1], '英语二·单词', 90,
+      ensurePlanSubject(PLAN_SUBJECTS[1]).subject).task;
+    const past = addDaysToDateStr(today(), -3);
+    createSchedule({ taskId: at.id, date: past, mode: 'flexible', plannedMinutes: 700 });
+    createSchedule({ taskId: ae.id, date: past, mode: 'flexible', plannedMinutes: 100 });
+    state.sessions.push({ id: 'sess_adj_math', date: past, minutes: 70, mode: 'pomodoro',
+      taskId: at.id, subject: '数学二', subjectId: at.subjectId, taskName: at.name,
+      scheduleId: '', createdAt: new Date().toISOString() });
+    state.sessions.push({ id: 'sess_adj_eng', date: past, minutes: 300, mode: 'pomodoro',
+      taskId: ae.id, subject: '英语二', subjectId: ae.subjectId, taskName: ae.name,
+      scheduleId: '', createdAt: new Date().toISOString() });
+    invalidateSessionIndex();
+    const adj = planAdaptiveAdjustments(today());
+    const adjByKey = Object.fromEntries(adj.items.map(x => [x.key, x]));
+    ok('自适应 欠账科目权重上调封顶 +30%',
+      adj.hasData && adjByKey.math.factor === 1.3);
+    ok('自适应 超额科目权重下调封底 -20%',
+      adjByKey.english.factor === 0.8);
+    const allocAdj = planAllocationForDate(today(), { factors: adj.factors });
+    const allocBase = planAllocationForDate(today());
+    ok('自适应 调整后数学多排英语少排且总时长不变',
+      allocAdj.find(x => x.key === 'math').minutes > allocBase.find(x => x.key === 'math').minutes
+      && allocAdj.find(x => x.key === 'english').minutes < allocBase.find(x => x.key === 'english').minutes
+      && allocAdj.reduce((a, x) => a + x.minutes, 0) === 360);
+    ok('自适应 政治配比 0 不被调整启用',
+      allocAdj.find(x => x.key === 'politics').minutes === 0);
+    // 撤销推迟：成功移回 + 清除记录
+    resetPlanState();
+    state.settings.plan.restDays = [];
+    generateAutoPlan(14, today(), { adaptive: false });
+    const datesBeforeShift = state.schedules.map(sc => sc.id + '@' + sc.date).sort().join(',');
+    shiftSchedulesFrom(today());
+    ok('自适应 推迟记录 lastShift 持久化结构',
+      !!state.settings.plan.lastShift && state.settings.plan.lastShift.items.length === 42);
+    renderTodayPlan();
+    ok('自适应 首页显示撤销推迟入口',
+      document.getElementById('todayPlanList').innerHTML.includes('data-plan-undo-shift'));
+    const undoRes = undoLastShift();
+    ok('自适应 撤销推迟全部移回原日期',
+      undoRes.ok && undoRes.moved === 42 && undoRes.failed === 0
+      && state.schedules.map(sc => sc.id + '@' + sc.date).sort().join(',') === datesBeforeShift
+      && state.settings.plan.lastShift === null);
+    ok('自适应 无记录时撤销明确报错', !undoLastShift().ok);
+    // 撤销推迟：部分已变更报告失败、保留失败条目
+    resetPlanState();
+    state.settings.plan.restDays = [];
+    generateAutoPlan(2, today(), { adaptive: false });
+    shiftSchedulesFrom(today());
+    const changedOne = state.schedules[0];
+    transitionSchedule(changedOne.id, 'skip');
+    const undoPartial = undoLastShift();
+    ok('自适应 撤销推迟已变更条目报告失败',
+      undoPartial.moved === 5 && undoPartial.failed === 1
+      && state.settings.plan.lastShift.items.length === 1
+      && findSchedule(changedOne.id).status === 'skipped');
+    // 撤销推迟固定冲突：未确认不移动，确认后移回
+    resetPlanState();
+    const ut = { id: 'task_undo', name: '撤销任务', content: '', subject: '数学二', subjectId: '',
+      priority: '普通', due: '', estimate: 60, done: false, archived: false,
+      completed: null, created: today() };
+    state.tasks.push(ut);
+    const fixedUndo = createSchedule({ taskId: ut.id, date: addDaysToDateStr(today(), 1),
+      mode: 'fixed', startTime: '09:00', endTime: '11:00' }).schedule;
+    shiftSchedulesFrom(addDaysToDateStr(today(), 1));
+    const blocker = createSchedule({ taskId: ut.id, date: addDaysToDateStr(today(), 1),
+      mode: 'fixed', startTime: '10:00', endTime: '12:00' }).schedule;
+    transitionSchedule(blocker.id, 'done');
+    const undoConflict = undoLastShift();
+    ok('自适应 撤销推迟固定冲突未确认不移动',
+      !undoConflict.ok && undoConflict.needsConfirm === true
+      && findSchedule(fixedUndo.id).date === addDaysToDateStr(today(), 2));
+    const undoForced = undoLastShift({ allowConflict: true });
+    ok('自适应 确认冲突后撤销移回且起止保留',
+      undoForced.ok && undoForced.moved === 1
+      && findSchedule(fixedUndo.id).date === addDaysToDateStr(today(), 1)
+      && findSchedule(fixedUndo.id).startTime === '09:00');
+    // 保存兼容：新设置字段落盘校验通过
+    refreshDiskBaseline();
+    ok('自适应 保存兼容校验通过', saveQuiet() === true
+      && validateRawState(JSON.parse(localStorage.getItem(KEY))).ok
+      && JSON.stringify(JSON.parse(localStorage.getItem(KEY)).settings.plan.restDays) === '[0]');
+
+
     Object.assign(state, savedParts);
     invalidateSessionIndex();
     refreshDiskBaseline();
@@ -1789,7 +1987,7 @@ async function runSwTests() {
   ok('P2-2 横幅有深色底与加深遮罩', html.includes('background-color:#33413a') && html.includes('rgba(25,28,25,.74)'));
   ok('P2-2 PNG 页脚随画布高度', html.includes('70, c.height - 50'));
   ok('P2-4 弹窗语义 role/aria-modal/labelledby',
-    (html.match(/role="dialog" aria-modal="true" aria-labelledby=/g) || []).length === 3);
+    (html.match(/role="dialog" aria-modal="true" aria-labelledby=/g) || []).length === 4);
   ok('P2-4 toast aria-live 初始 polite',
     html.includes('id="toast" role="status" aria-live="polite" aria-atomic="true"'));
   ok('P2-4 导航/切换按钮初始 aria 状态',
