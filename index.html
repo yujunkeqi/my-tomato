@@ -118,6 +118,31 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .subj-dot{width:7px;height:7px;border-radius:50%;display:inline-block;flex:none}
 .tag{font-size:10px;padding:4px 7px;border-radius:7px;background:#f1f2f5;color:#666;white-space:nowrap}
 .tag.overdue{background:#fff0ed;color:#d65d4d;font-weight:600}
+/* 极简自动安排：今日计划与学习计划设置（44px 热区、iPhone 竖屏） */
+.plan-card{margin-top:16px}
+.plan-summary{font-size:12px;color:var(--muted)}
+.plan-overdue{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;border-radius:12px;padding:10px 12px;margin-bottom:12px;font-size:13px}
+.plan-group{margin-top:10px}
+.plan-group-head{display:flex;align-items:center;gap:7px;font-weight:650;font-size:13px;margin:8px 0 2px}
+.plan-row{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.plan-row:last-child{border-bottom:0}
+.plan-main{flex:1;min-width:150px}
+.plan-name{font-weight:600;overflow-wrap:anywhere}
+.plan-meta{font-size:11px;color:var(--muted);margin-top:3px;display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.plan-actions{display:flex;gap:6px;flex-wrap:wrap}
+.plan-actions button,.plan-overdue button,.plan-form-actions button{min-height:44px}
+.plan-row.is-done .plan-name{text-decoration:line-through;color:var(--muted)}
+.plan-row.is-skipped{opacity:.62}
+.plan-status-done{background:#e8f8ee;color:#1b8a42;font-weight:650}
+.plan-status-skipped{background:#f1f2f5;color:#666}
+.plan-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.plan-ratio-row{display:grid;grid-template-columns:minmax(92px,1fr) 1fr 1fr;gap:8px;align-items:end;margin-top:8px}
+.plan-ratio-row .field{margin:0}
+.plan-subject-name{font-weight:650;font-size:13px;padding-bottom:12px}
+.plan-check{display:flex;align-items:center;gap:10px;min-height:44px;font-size:13px;font-weight:600}
+.plan-check input{width:22px;height:22px;accent-color:var(--accent)}
+.plan-form-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+@media (max-width:640px){.plan-grid{grid-template-columns:1fr}.plan-ratio-row{grid-template-columns:minmax(76px,.8fr) 1fr 1fr}.plan-actions{width:100%}.plan-actions button{flex:1}}
 .timer-wrap{text-align:center;padding:24px 10px}
 .timer-ring{width:236px;height:236px;border-radius:50%;margin:14px auto 20px;display:grid;place-items:center;background:conic-gradient(var(--accent) var(--pct,0%),#f0f0f2 0);position:relative}
 .timer-ring.is-break{background:conic-gradient(var(--green) var(--pct,0%),#eef6f0 0)}
@@ -786,6 +811,11 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
     </div>
   </div>
   <div class="grid stats4" id="homeMetrics"></div>
+  <div class="card plan-card" aria-labelledby="todayPlanTitle">
+    <div class="card-head"><h3 id="todayPlanTitle">今日计划</h3><span class="plan-summary" id="todayPlanSummary"></span></div>
+    <div id="todayPlanOverdue"></div>
+    <div id="todayPlanList"></div>
+  </div>
   <div class="grid cols2" style="margin-top:16px">
     <div class="card"><div class="card-head"><h3>今日待办</h3><button class="link" onclick="showPage('tasks')">查看全部 →</button></div><div id="homeTasks"></div></div>
     <div class="card"><div class="card-head"><h3>最近 7 天专注</h3><button class="link" onclick="showPage('stats')">详细统计 →</button></div><canvas class="bar-chart" id="homeChart" role="img" aria-label="最近 7 天专注柱状图"></canvas></div>
@@ -1113,6 +1143,35 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
     <div class="subject-mgr-list" id="subjectMgrList"></div>
   </div>
 
+  <div class="card" style="margin-top:16px" aria-labelledby="studyPlanTitle">
+    <div class="card-head"><h3 id="studyPlanTitle">学习计划（自动安排）</h3><span class="small muted">你只负责学，安排交给应用</span></div>
+    <p class="muted small">预置四科与每日配比（分钟）。生成时按配比折算到每日总时长；政治配比为 0 时不生成，改成大于 0 即启用。不会覆盖或删除你已有的计划。</p>
+    <div class="plan-grid">
+      <div class="field"><label for="planExamDate">考试日期（初试）</label><input type="date" id="planExamDate"></div>
+      <div class="field"><label for="planDailyMinutes">每日总时长（分钟）</label><input type="number" id="planDailyMinutes" min="30" max="1440" step="10"></div>
+      <label class="plan-check"><input type="checkbox" id="planSprintEnabled">期末冲刺期（自控优先）</label>
+      <div class="field"><label for="planSprintEndDate">冲刺结束日期</label><input type="date" id="planSprintEndDate"></div>
+    </div>
+    <div class="plan-ratio-row" aria-hidden="true"><span class="plan-subject-name">科目</span><span class="small muted">日常配比</span><span class="small muted">冲刺配比</span></div>
+    <div class="plan-ratio-row"><span class="plan-subject-name">数学二</span>
+      <div class="field"><label for="planRatioMath">数学二日常分钟</label><input type="number" id="planRatioMath" data-plan-ratio="math" min="0" max="1440" step="10"></div>
+      <div class="field"><label for="planSprintRatioMath">数学二冲刺分钟</label><input type="number" id="planSprintRatioMath" data-plan-sprint-ratio="math" min="0" max="1440" step="10"></div></div>
+    <div class="plan-ratio-row"><span class="plan-subject-name">英语二</span>
+      <div class="field"><label for="planRatioEnglish">英语二日常分钟</label><input type="number" id="planRatioEnglish" data-plan-ratio="english" min="0" max="1440" step="10"></div>
+      <div class="field"><label for="planSprintRatioEnglish">英语二冲刺分钟</label><input type="number" id="planSprintRatioEnglish" data-plan-sprint-ratio="english" min="0" max="1440" step="10"></div></div>
+    <div class="plan-ratio-row"><span class="plan-subject-name">自动控制原理</span>
+      <div class="field"><label for="planRatioAuto">自动控制原理日常分钟</label><input type="number" id="planRatioAuto" data-plan-ratio="auto" min="0" max="1440" step="10"></div>
+      <div class="field"><label for="planSprintRatioAuto">自动控制原理冲刺分钟</label><input type="number" id="planSprintRatioAuto" data-plan-sprint-ratio="auto" min="0" max="1440" step="10"></div></div>
+    <div class="plan-ratio-row"><span class="plan-subject-name">政治</span>
+      <div class="field"><label for="planRatioPolitics">政治日常分钟（0=未启用）</label><input type="number" id="planRatioPolitics" data-plan-ratio="politics" min="0" max="1440" step="10"></div>
+      <div class="field"><label for="planSprintRatioPolitics">政治冲刺分钟（0=未启用）</label><input type="number" id="planSprintRatioPolitics" data-plan-sprint-ratio="politics" min="0" max="1440" step="10"></div></div>
+    <div class="plan-summary" id="planSettingsSummary" aria-live="polite"></div>
+    <div class="plan-form-actions">
+      <button class="secondary" id="savePlanSettings">保存学习计划设置</button>
+      <button class="primary" data-plan-generate="settings">一键生成接下来 14 天计划</button>
+    </div>
+  </div>
+
   <div class="card" style="margin-top:16px">
     <h3>学习目标</h3>
     <div class="form-row">
@@ -1331,6 +1390,17 @@ const DEFAULT_SUBJECTS = [
   { id: 'subj_other', name: '其他', color: '#94A3B8', enabled: true, archived: false, builtIn: true }
 ];
 
+/* 极简自动安排预置科目：任务名为阶段任务，生成时复用同名未完成任务 */
+const PLAN_SUBJECTS = [
+  { key: 'math', subjectName: '数学二', color: '#FF6B8B',
+    sprintTask: '数学二·极限（武忠祥）', normalTask: '数学二·基础阶段（武忠祥）' },
+  { key: 'english', subjectName: '英语二', color: '#FFD166',
+    sprintTask: '英语二·单词', normalTask: '英语二·单词' },
+  { key: 'auto', subjectName: '自动控制原理', color: '#4ECDC4',
+    sprintTask: '自动控制原理·期末复习（至第六章PID）', normalTask: '自动控制原理·系统复习（胡寿松）' },
+  { key: 'politics', subjectName: '政治', color: '#A78BFA',
+    sprintTask: '政治·基础复习', normalTask: '政治·基础复习' }
+];
 const FALLBACK_COLORS = ['#FF6B8B','#4ECDC4','#FFD166','#A78BFA','#5AC8FA','#F97316','#34D399','#FB7185','#60A5FA','#C084FC','#FBBF24','#94A3B8'];
 
 /* ========== V1.2.6 内嵌考研氛围背景图（Base64，离线可用） ========== */
@@ -1638,6 +1708,44 @@ function minsToday() { return minsOnDate(today()); }
 function sumSegs(segs) { return segs.reduce((a, b) => a + b.minutes, 0); }
 function sumSessions(arr) { return arr.reduce((a, b) => a + (Number(b.minutes) || 0), 0); }
 
+/* ========== 极简自动安排：计划设置默认值与归一化 ==========
+   settings.plan 为新增嵌套字段：旧备份没有它时补默认值，绝不进保护态；
+   导出时随 settings 一起带出。配比是“分钟权重”，生成时折算到每日总时长。 */
+function defaultPlanSettings() {
+  return {
+    examDate: '2027-12-18',
+    dailyMinutes: 360,
+    sprintEnabled: true,
+    sprintEndDate: '2027-01-05', // 自控期末在元旦后、1月6日前，冲刺配比用到该日（含）
+    ratios: { math: 180, english: 90, auto: 90, politics: 0 },
+    sprintRatios: { math: 120, english: 30, auto: 210, politics: 0 }
+  };
+}
+function normalizePlanSettings(raw) {
+  const d = defaultPlanSettings();
+  const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+  const clampInt = (v, def, min, max) => {
+    if (v === null || v === undefined || v === '') return def;
+    const n = Number(v);
+    if (!Number.isFinite(n)) return def;
+    return Math.min(max, Math.max(min, Math.round(n)));
+  };
+  const ratios = (obj, defs) => {
+    const o = (obj && typeof obj === 'object' && !Array.isArray(obj)) ? obj : {};
+    const out = {};
+    PLAN_SUBJECTS.forEach(x => { out[x.key] = clampInt(o[x.key], defs[x.key], 0, 1440); });
+    return out;
+  };
+  return {
+    examDate: isValidDateStr(src.examDate) ? src.examDate : d.examDate,
+    dailyMinutes: clampInt(src.dailyMinutes, d.dailyMinutes, 30, 1440),
+    sprintEnabled: src.sprintEnabled === undefined ? d.sprintEnabled : !!src.sprintEnabled,
+    sprintEndDate: isValidDateStr(src.sprintEndDate) ? src.sprintEndDate : d.sprintEndDate,
+    ratios: ratios(src.ratios, d.ratios),
+    sprintRatios: ratios(src.sprintRatios, d.sprintRatios)
+  };
+}
+
 /* ========== 数据加载与默认值归一化 ========== */
 function createDefaultState() {
   return {
@@ -1646,7 +1754,7 @@ function createDefaultState() {
     schedules: [],
     sessions: [],
     subjects: DEFAULT_SUBJECTS.map(s => ({ ...s })),
-    settings: { dailyGoal: 4, weeklyGoal: 25, focus: 25, brk: 5, longBreak: 15, longEvery: 4, color: '#355B50', theme: 'library', bg: 'morning_study' },
+    settings: { dailyGoal: 4, weeklyGoal: 25, focus: 25, brk: 5, longBreak: 15, longEvery: 4, color: '#355B50', theme: 'library', bg: 'morning_study', plan: defaultPlanSettings() },
     timer: null
   };
 }
@@ -1656,7 +1764,7 @@ function createDefaultState() {
 const TASK_FIELDS = ['id', 'name', 'content', 'subject', 'subjectId', 'priority', 'due', 'estimate', 'done', 'archived', 'completed', 'created'];
 const SESSION_FIELDS = ['id', 'date', 'minutes', 'mode', 'taskId', 'subject', 'subjectId', 'taskName', 'isManual', 'createdAt', 'scheduleId', 'startedAt', 'endedAt', 'daySeconds'];
 const SUBJECT_FIELDS = ['id', 'name', 'color', 'enabled', 'archived', 'builtIn'];
-const SETTINGS_FIELDS = ['dailyGoal', 'weeklyGoal', 'focus', 'brk', 'longBreak', 'longEvery', 'color', 'theme', 'bg'];
+const SETTINGS_FIELDS = ['dailyGoal', 'weeklyGoal', 'focus', 'brk', 'longBreak', 'longEvery', 'color', 'theme', 'bg', 'plan'];
 const TIMER_FIELDS = ['mode', 'phase', 'running', 'startedAt', 'sessionStartAt', 'remaining', 'elapsed', 'planned', 'taskId', 'subject', 'subjectId', 'pomodoroCount', 'scheduleId', 'daySeconds'];
 const SCHEDULE_FIELDS = ['id', 'taskId', 'taskName', 'subject', 'subjectId', 'date', 'mode', 'startTime', 'endTime', 'plannedMinutes', 'status', 'note', 'createdAt', 'updatedAt', 'doneAt', 'doneVia', 'doneBySessionId', 'closedAt', 'closedBy', 'cancelReason', 'orphaned', 'staleAutoDone', 'revisions', 'audit'];
 function pickFields(obj, fields) {
@@ -1711,6 +1819,8 @@ function normalizeState(raw) {
   // 主题/强调色收敛到合法值：非法值回退默认，绝不把任意字符串拼进样式
   if (!['library', 'night', 'campus'].includes(s.settings.theme)) s.settings.theme = 'library';
   if (!isHexColor(s.settings.color)) s.settings.color = s.settings.theme === 'night' ? '#D5AD68' : '#355B50';
+  // 自动安排设置：缺失/非法一律回落默认值（旧备份兼容，不进保护态）
+  s.settings.plan = normalizePlanSettings(s.settings.plan);
 
   // P0-2 配套：计时器结构归一，避免旧数据/异常备份产生 NaN 或缺失字段
   // V1.3：即使 raw.timer 缺失（例如导入了不含 timer 的备份），也构造一个空闲计时器，
@@ -2184,6 +2294,40 @@ function settingsErrors(st) {
     if (st[k] === undefined) return;
     if (typeof st[k] !== 'string' || st[k].length > 64) errors.push(`settings.${k} 不是短字符串`);
   });
+  // 自动安排设置（新增字段，旧备份可缺失）：只做宽松 sanity，精确区间由 normalizePlanSettings 钳制
+  if (st.plan !== undefined) {
+    const plan = st.plan;
+    if (!plan || typeof plan !== 'object' || Array.isArray(plan)) {
+      errors.push('settings.plan 不是对象');
+    } else {
+      if (plan.dailyMinutes !== undefined
+          && (typeof plan.dailyMinutes !== 'number' || !Number.isFinite(plan.dailyMinutes)
+              || plan.dailyMinutes < -1000 || plan.dailyMinutes > 100000)) {
+        errors.push('settings.plan.dailyMinutes 不是合理范围内的数字');
+      }
+      ['examDate', 'sprintEndDate'].forEach(k => {
+        if (plan[k] !== undefined && (typeof plan[k] !== 'string' || plan[k].length > 10)) {
+          errors.push(`settings.plan.${k} 不是日期字符串`);
+        }
+      });
+      if (plan.sprintEnabled !== undefined && typeof plan.sprintEnabled !== 'boolean') {
+        errors.push('settings.plan.sprintEnabled 不是布尔值');
+      }
+      ['ratios', 'sprintRatios'].forEach(k => {
+        if (plan[k] === undefined) return;
+        if (!plan[k] || typeof plan[k] !== 'object' || Array.isArray(plan[k])) {
+          errors.push(`settings.plan.${k} 不是对象`);
+          return;
+        }
+        Object.keys(plan[k]).forEach(sub => {
+          const v = plan[k][sub];
+          if (typeof v !== 'number' || !Number.isFinite(v) || v < -1000 || v > 100000) {
+            errors.push(`settings.plan.${k}.${sub} 不是合理范围内的数字`);
+          }
+        });
+      });
+    }
+  }
   return errors;
 }
 function sessionLimitErrors(r) {
@@ -4152,6 +4296,136 @@ function unplannedTasks() {
   return state.tasks.filter(t => !t.done && !t.archived && !hasFuturePlan(t.id));
 }
 
+/* ========== 极简自动安排：生成 / 今日计划 / 逾期顺延 ==========
+   复用 schedules 数据层（路线 B）：计划是独立时段，一个阶段任务可排多天；
+   生成只新增 flexible 计划，绝不覆盖/删除已有计划，重复点击幂等。 */
+function getPlanSettings() {
+  if (!state.settings.plan) state.settings.plan = normalizePlanSettings(null);
+  return state.settings.plan;
+}
+function planIsSprintDay(dateStr) {
+  const plan = getPlanSettings();
+  return !!plan.sprintEnabled && isValidDateStr(plan.sprintEndDate) && dateStr <= plan.sprintEndDate;
+}
+/* 某日各科分钟：按配比折算到每日总时长（最大余数法凑整，0 配比恒为 0 不生成） */
+function planAllocationForDate(dateStr) {
+  const plan = getPlanSettings();
+  const sprint = planIsSprintDay(dateStr);
+  const src = sprint ? plan.sprintRatios : plan.ratios;
+  const weights = PLAN_SUBJECTS.map(def => ({ def, w: Math.max(0, Number(src[def.key]) || 0) }));
+  const totalW = weights.reduce((a, x) => a + x.w, 0);
+  if (!totalW) return weights.map(x => ({ key: x.def.key, def: x.def, sprint, minutes: 0,
+    taskName: sprint ? x.def.sprintTask : x.def.normalTask }));
+  const raw = weights.map(x => ({ ...x, exact: plan.dailyMinutes * x.w / totalW }));
+  raw.forEach(x => { x.minutes = x.w > 0 ? Math.floor(x.exact) : 0; });
+  let remain = plan.dailyMinutes - raw.reduce((a, x) => a + x.minutes, 0);
+  raw.filter(x => x.w > 0)
+    .sort((a, b) => (b.exact - b.minutes) - (a.exact - a.minutes))
+    .forEach(x => { if (remain > 0) { x.minutes += 1; remain -= 1; } });
+  return raw.map(x => ({ key: x.def.key, def: x.def, sprint, minutes: x.minutes,
+    taskName: sprint ? x.def.sprintTask : x.def.normalTask }));
+}
+function ensurePlanSubject(def) {
+  let subj = state.subjects.find(x => x.name === def.subjectName) || null;
+  if (subj) {
+    // 用户已启用该科配比：归档/停用状态恢复为可用，历史记录不受影响
+    const reactivated = !!(subj.archived || subj.enabled === false);
+    subj.archived = false; subj.enabled = true;
+    return { subject: subj, created: false, reactivated };
+  }
+  subj = { id: uid('subj'), name: def.subjectName, color: def.color,
+    enabled: true, archived: false, builtIn: false };
+  state.subjects.push(subj);
+  return { subject: subj, created: true, reactivated: false };
+}
+function ensurePlanTask(def, taskName, minutes, subject) {
+  const existing = state.tasks.find(t => t.name === taskName && !t.done && !t.archived
+    && (!t.subjectId || t.subjectId === subject.id))
+    || state.tasks.find(t => t.name === taskName && !t.done && !t.archived);
+  if (existing) {
+    if (!existing.subjectId) { existing.subjectId = subject.id; existing.subject = subject.name; }
+    return { task: existing, created: false };
+  }
+  const task = {
+    id: uid('task'), name: taskName,
+    content: '由「自动安排」生成的阶段任务，每天按计划时长推进即可，不用手动排。',
+    subject: subject.name, subjectId: subject.id,
+    priority: '重要', due: '', estimate: minutes,
+    done: false, archived: false, completed: null, created: today()
+  };
+  state.tasks.push(task);
+  return { task, created: true };
+}
+/* 一键生成接下来 N 天（默认 14 天，含今天）flexible 计划。
+   幂等：同一任务同一天已有未取消计划则跳过；不覆盖/不删除任何已有计划。
+   只改内存，落盘由调用方 save() 负责（便于测试与失败回滚提示）。 */
+function generateAutoPlan(days, startDate) {
+  const n = Math.min(60, Math.max(1, Math.round(Number(days) || 14)));
+  const start = isValidDateStr(startDate) ? startDate : today();
+  const out = { ok: true, created: 0, skipped: 0, createdTasks: 0, createdSubjects: 0, errors: [] };
+  for (let i = 0; i < n; i++) {
+    const date = addDaysToDateStr(start, i);
+    planAllocationForDate(date).forEach(item => {
+      if (!item.minutes) return; // 配比 0（如政治未启用）不生成
+      const subjRes = ensurePlanSubject(item.def);
+      if (subjRes.created) out.createdSubjects += 1;
+      const taskRes = ensurePlanTask(item.def, item.taskName, item.minutes, subjRes.subject);
+      if (taskRes.created) out.createdTasks += 1;
+      const exists = state.schedules.some(sc => sc.taskId === taskRes.task.id
+        && sc.date === date && sc.status !== 'canceled');
+      if (exists) { out.skipped += 1; return; }
+      const r = createSchedule({ taskId: taskRes.task.id, date, mode: 'flexible',
+        plannedMinutes: item.minutes, note: '自动安排' });
+      if (r.ok) out.created += 1;
+      else out.errors.push(`${date} ${item.taskName}：${r.error}`);
+    });
+  }
+  if (out.errors.length && !out.created) out.ok = false;
+  return out;
+}
+/* 今日计划：今天的未取消、非历史只读计划，按预置科目顺序排列 */
+function todaySchedules(dateStr) {
+  const d = isValidDateStr(dateStr) ? dateStr : today();
+  const order = name => {
+    const i = PLAN_SUBJECTS.findIndex(x => x.subjectName === name);
+    return i < 0 ? 99 : i;
+  };
+  return state.schedules
+    .filter(sc => sc.date === d && sc.status !== 'canceled' && !sc.orphaned)
+    .sort((a, b) => (order(a.subject) - order(b.subject))
+      || String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+}
+/* 逾期未完成计划：日期已过、仍待执行、任务可继续（未完成/未归档） */
+function overdueSchedules() {
+  const td = today();
+  return state.schedules.filter(sc => sc.status === 'planned' && !sc.orphaned && sc.date < td
+    && (() => { const t = state.tasks.find(x => x.id === sc.taskId); return t && !t.done && !t.archived; })())
+    .sort((a, b) => a.date.localeCompare(b.date));
+}
+/* 一键顺延：旧计划 skip（计入完成率分母，不刷率）+ 今天新建同任务同时长计划。
+   今天已有同任务未取消计划时只 skip 旧计划、不重复新建；重复点击幂等。 */
+function carryOverOverdue() {
+  const td = today();
+  const out = { ok: true, carried: 0, closedOld: 0, skipped: 0, errors: [] };
+  overdueSchedules().forEach(old => {
+    const existsToday = state.schedules.some(sc => sc.taskId === old.taskId
+      && sc.date === td && sc.status !== 'canceled');
+    if (!existsToday) {
+      const r = createSchedule({ taskId: old.taskId, date: td, mode: 'flexible',
+        plannedMinutes: old.plannedMinutes, note: '逾期顺延（原计划 ' + old.date + '）' });
+      if (!r.ok) { out.errors.push(`${old.taskName || old.taskId}：${r.error}`); return; }
+      out.carried += 1;
+    } else {
+      out.skipped += 1;
+    }
+    const tr = transitionSchedule(old.id, 'skip');
+    if (tr.ok) out.closedOld += 1;
+    else out.errors.push(`${old.taskName || old.taskId} 关闭旧计划失败：${tr.error}`);
+  });
+  if (out.errors.length && !out.carried && !out.closedOld) out.ok = false;
+  return out;
+}
+
 /* 普通保存统一入口：返回 true 才表示真的落盘，调用方据此决定是否报成功。
    三道闸门：①保护态不写；②存在未完成导入事务标记不写（防破坏其他标签页的导入事务）；
    ③磁盘主数据与本页基线不一致（已被其他标签页修改）不整包覆盖，提示刷新。
@@ -4593,6 +4867,65 @@ function lastDays(n) {
   });
 }
 
+/* ========== 今日计划渲染（首页） ========== */
+function renderTodayPlan() {
+  const listEl = document.getElementById('todayPlanList');
+  if (!listEl) return;
+  const overdue = overdueSchedules();
+  const overdueEl = document.getElementById('todayPlanOverdue');
+  if (overdueEl) {
+    overdueEl.innerHTML = overdue.length
+      ? `<div class="plan-overdue" role="status"><span>有 ${overdue.length} 条逾期未完成计划</span>
+           <button class="secondary" data-plan-carryover aria-label="把 ${overdue.length} 条逾期计划一键顺延到今天">一键顺延到今天</button></div>`
+      : '';
+  }
+  const plans = todaySchedules();
+  const totalMin = plans.reduce((a, sc) => a + (Number(sc.plannedMinutes) || 0), 0);
+  const doneCount = plans.filter(sc => sc.status === 'done').length;
+  const summaryEl = document.getElementById('todayPlanSummary');
+  if (summaryEl) {
+    summaryEl.textContent = plans.length
+      ? `共 ${plans.length} 项 · 计划 ${fmtMin(totalMin)} · 已完成 ${doneCount} 项`
+      : '还没有计划，点一下自动安排';
+  }
+  if (!plans.length) {
+    listEl.innerHTML = `<div class="empty">今天还没有计划。<br>
+      <button class="primary" data-plan-generate="home" style="min-height:44px;margin-top:10px">一键生成接下来 14 天计划</button></div>`;
+    return;
+  }
+  const statusLabel = { planned: '待完成', done: '已完成', skipped: '已跳过' };
+  const groups = [];
+  plans.forEach(sc => {
+    const name = getSubjectDisplayName(sc);
+    let g = groups.find(x => x.name === name);
+    if (!g) { g = { name, items: [] }; groups.push(g); }
+    g.items.push(sc);
+  });
+  listEl.innerHTML = groups.map(g => `
+    <div class="plan-group">
+      <div class="plan-group-head"><span class="subj-dot" style="background:${escapeHtml(getSubjectColor(g.items[0].subjectId || g.name))}"></span>${escapeHtml(g.name)}
+        <span class="plan-summary">${g.items.filter(x => x.status === 'planned').length} 待完成 · ${g.items.filter(x => x.status === 'done').length} 已完成</span></div>
+      ${g.items.map(sc => {
+        const task = state.tasks.find(t => t.id === sc.taskId);
+        const linkable = isTaskLinkable(task) && sc.status === 'planned';
+        const progress = scheduleProgress(sc.id);
+        return `<div class="plan-row ${sc.status === 'done' ? 'is-done' : ''} ${sc.status === 'skipped' ? 'is-skipped' : ''}">
+          <div class="plan-main">
+            <div class="plan-name">${escapeHtml(sc.taskName || (task && task.name) || '未命名任务')}</div>
+            <div class="plan-meta"><span>计划 ${fmtMin(sc.plannedMinutes)}</span>
+              ${progress ? `<span>已专注 ${fmtMin(progress)}</span>` : ''}
+              <span class="tag ${sc.status === 'done' ? 'plan-status-done' : sc.status === 'skipped' ? 'plan-status-skipped' : ''}">${escapeHtml(statusLabel[sc.status] || sc.status)}</span></div>
+          </div>
+          <div class="plan-actions">
+            <button class="secondary" data-plan-focus="${escapeHtml(sc.id)}"${linkable ? '' : ' disabled'} aria-label="${escapeHtml('去专注计划「' + (sc.taskName || '') + '」')}">去专注</button>
+            <button class="pill" data-plan-done="${escapeHtml(sc.id)}"${sc.status === 'planned' ? '' : ' disabled'} aria-label="${escapeHtml('标记计划「' + (sc.taskName || '') + '」完成')}">完成</button>
+            <button class="pill" data-plan-skip="${escapeHtml(sc.id)}"${sc.status === 'planned' ? '' : ' disabled'} aria-label="${escapeHtml('跳过计划「' + (sc.taskName || '') + '」')}">跳过</button>
+          </div>
+        </div>`;
+      }).join('')}
+    </div>`).join('');
+}
+
 /* ========== 首页渲染 ========== */
 function renderHome() {
   const m = minsToday();
@@ -4616,6 +4949,7 @@ function renderHome() {
   const ts = state.tasks.filter(t => !t.done && !t.archived && t.due && t.due <= today())
     .sort((a, b) => compareTasks(a, b)).slice(0, 5);
   document.getElementById('homeTasks').innerHTML = ts.length ? ts.map(taskHTML).join('') : '<div class="empty">今日暂无到期任务</div>';
+  renderTodayPlan();
   bindChecks();
   drawBars('homeChart', lastDays(7), false);
 }
@@ -4732,6 +5066,81 @@ document.addEventListener('click', e => {
   row.classList.toggle('expanded', willShow);
   const tid = btn.dataset.expandTask;
   if (willShow) expandedTaskIds.add(tid); else expandedTaskIds.delete(tid);
+});
+/* 自动安排按钮（事件委托）：生成前确认说明范围，绝不覆盖已有计划 */
+function readPlanSettingsForm() {
+  const num = id => document.getElementById(id).value;
+  const plan = {
+    examDate: document.getElementById('planExamDate').value,
+    dailyMinutes: num('planDailyMinutes'),
+    sprintEnabled: !!document.getElementById('planSprintEnabled').checked,
+    sprintEndDate: document.getElementById('planSprintEndDate').value,
+    ratios: {}, sprintRatios: {}
+  };
+  document.querySelectorAll('[data-plan-ratio]').forEach(inp => { plan.ratios[inp.dataset.planRatio] = inp.value; });
+  document.querySelectorAll('[data-plan-sprint-ratio]').forEach(inp => { plan.sprintRatios[inp.dataset.planSprintRatio] = inp.value; });
+  return normalizePlanSettings(plan);
+}
+document.addEventListener('click', e => {
+  const t = e.target;
+  if (!t || !t.closest) return;
+  const genBtn = t.closest('[data-plan-generate]');
+  if (genBtn) {
+    if (genBtn.dataset.planGenerate === 'settings') {
+      state.settings.plan = readPlanSettingsForm();
+      // 每日总时长与首页「今日学习目标」保持同一口径，避免一个 4 小时一个 6 小时
+      state.settings.dailyGoal = Math.min(24, Math.max(0.5, state.settings.plan.dailyMinutes / 60));
+    }
+    const plan = getPlanSettings();
+    const sprintNote = plan.sprintEnabled
+      ? `冲刺期（至 ${plan.sprintEndDate}）自控优先，之后切日常配比。` : '按日常配比安排。';
+    if (!confirm(`将按每日 ${plan.dailyMinutes} 分钟生成接下来 14 天（含今天）的灵活计划。\n${sprintNote}\n已有同一任务同一天的计划会跳过，不会覆盖或删除任何已有计划。继续吗？`)) return;
+    const r = generateAutoPlan(14, today());
+    if (!save()) return;
+    toast(r.created
+      ? `已生成 ${r.created} 条计划${r.skipped ? `，跳过已有 ${r.skipped} 条` : ''}，去首页看今日计划`
+      : (r.skipped ? `接下来 14 天已有计划（跳过 ${r.skipped} 条），没有重复生成` : '没有生成计划，请检查配比是否都为 0'));
+    return;
+  }
+  if (t.closest('[data-plan-carryover]')) {
+    const n = overdueSchedules().length;
+    if (!n) return;
+    if (!confirm(`将 ${n} 条逾期计划顺延到今天？\n旧计划会标记为已跳过保留历史，今天新建同任务同时长计划。`)) return;
+    const r = carryOverOverdue();
+    if (!save()) return;
+    toast(r.carried || r.closedOld
+      ? `已顺延 ${r.carried} 条到今天${r.skipped ? `，${r.skipped} 条今天已有计划` : ''}`
+      : '顺延失败：' + (r.errors[0] || '请稍后重试'));
+    return;
+  }
+  const focusBtn = t.closest('[data-plan-focus]');
+  if (focusBtn && !focusBtn.disabled) {
+    const sc = findSchedule(focusBtn.dataset.planFocus);
+    if (!sc) return;
+    const task = state.tasks.find(x => x.id === sc.taskId);
+    if (!isTaskLinkable(task)) { toast('该任务已完成或已归档，不能关联专注'); return; }
+    if (state.timer && state.timer.running && !isBreakPhase(state.timer)) { toast('计时进行中，请先暂停或结束本次专注'); return; }
+    if (state.timer && isRoundStarted(state.timer) && state.timer.scheduleId && state.timer.scheduleId !== sc.id) {
+      toast('本轮专注已开始并关联其他计划，请先结束本轮'); return;
+    }
+    showPage('timer');
+    state.timer.taskId = task.id;
+    state.timer.scheduleId = sc.id;
+    state.timer.subject = sc.subject || task.subject || '';
+    state.timer.subjectId = sc.subjectId || task.subjectId || '';
+    saveQuiet();
+    renderTimer();
+    return;
+  }
+  const doneBtn = t.closest('[data-plan-done]');
+  const skipBtn = t.closest('[data-plan-skip]');
+  const transBtn = doneBtn || skipBtn;
+  if (transBtn && !transBtn.disabled) {
+    const id = doneBtn ? doneBtn.dataset.planDone : skipBtn.dataset.planSkip;
+    const r = transitionSchedule(id, doneBtn ? 'done' : 'skip');
+    if (!r.ok) { toast(r.error); return; }
+    if (save()) toast(doneBtn ? '计划已完成' : '计划已跳过');
+  }
 });
 /* 勾选完成的数据层入口：归档冻结期间一律拒绝，不改 done、不动计划（P2-2） */
 function toggleTaskDone(taskId) {
@@ -6035,6 +6444,27 @@ function renderSettings() {
   setValueIfNotFocused('defaultFocus', state.settings.focus);
   setValueIfNotFocused('defaultBreak', state.settings.brk);
   setValueIfNotFocused('defaultLongBreak', state.settings.longBreak);
+  // 自动安排设置填充（正在编辑的输入框不覆盖）
+  {
+    const plan = getPlanSettings();
+    setValueIfNotFocused('planExamDate', plan.examDate);
+    setValueIfNotFocused('planDailyMinutes', plan.dailyMinutes);
+    setValueIfNotFocused('planSprintEndDate', plan.sprintEndDate);
+    const sprintBox = document.getElementById('planSprintEnabled');
+    if (sprintBox && document.activeElement !== sprintBox) sprintBox.checked = !!plan.sprintEnabled;
+    const ratioIds = { math: 'Math', english: 'English', auto: 'Auto', politics: 'Politics' };
+    PLAN_SUBJECTS.forEach(def => {
+      setValueIfNotFocused('planRatio' + ratioIds[def.key], plan.ratios[def.key]);
+      setValueIfNotFocused('planSprintRatio' + ratioIds[def.key], plan.sprintRatios[def.key]);
+    });
+    const summaryEl = document.getElementById('planSettingsSummary');
+    if (summaryEl) {
+      const daysLeft = Math.round((dateObj(plan.examDate) - dateObj(today())) / 86400000);
+      summaryEl.textContent = `初试 ${plan.examDate}${daysLeft >= 0 ? `（还有 ${daysLeft} 天）` : ''} · 每日 ${plan.dailyMinutes} 分钟`
+        + (plan.sprintEnabled ? ` · 冲刺期至 ${plan.sprintEndDate}` : ' · 未开启冲刺期')
+        + (plan.ratios.politics > 0 ? ' · 政治已启用' : ' · 政治未启用（配比 0）');
+    }
+  }
   document.getElementById('dataSummary').textContent = `V1.3-dev · ${state.subjects.filter(s => !s.archived).length} 个常用科目（${state.subjects.filter(s => s.archived).length} 已归档） · ${state.tasks.filter(t => !t.archived).length} 个任务（${state.tasks.filter(t => !t.archived && t.done).length} 已完成 · ${state.tasks.filter(t => t.archived).length} 已归档） · ${state.sessions.length} 条专注记录`;
   const schemaEl = document.getElementById('schemaSummary');
   if (schemaEl) {
@@ -6126,6 +6556,11 @@ document.getElementById('saveGoals').onclick = () => {
   document.getElementById('dailyGoal').value = state.settings.dailyGoal;
   document.getElementById('weeklyGoal').value = state.settings.weeklyGoal;
   if (save()) toast('学习目标已保存');
+};
+document.getElementById('savePlanSettings').onclick = () => {
+  state.settings.plan = readPlanSettingsForm();
+  state.settings.dailyGoal = Math.min(24, Math.max(0.5, state.settings.plan.dailyMinutes / 60));
+  if (save()) { renderSettings(); toast('学习计划设置已保存'); }
 };
 document.getElementById('studyThemeChoices').onclick = e => {
   const b = e.target.closest('[data-study-theme]');

@@ -1228,6 +1228,170 @@ const tests = `
     refreshDiskBaseline();
   }
 
+
+  // ===== 自动安排第一批：设置默认值 / 旧数据兼容 / 生成 / 幂等 / 顺延 =====
+  {
+    const savedParts = { tasks: state.tasks, schedules: state.schedules,
+      subjects: state.subjects, settings: state.settings, sessions: state.sessions, timer: state.timer };
+    const resetPlanState = () => {
+      state.tasks = []; state.schedules = []; state.subjects = []; state.sessions = [];
+      state.settings = { ...createDefaultState().settings };
+      state.timer = freshTimer(false);
+      invalidateSessionIndex();
+    };
+    resetPlanState();
+
+    // 默认值：28 考研 / 每天 360 / 冲刺至 2027-01-05 / 政治 0
+    const dp = defaultPlanSettings();
+    ok('自动安排 默认考试日期 2027-12-18', dp.examDate === '2027-12-18');
+    ok('自动安排 默认每日 360 分钟', dp.dailyMinutes === 360);
+    ok('自动安排 默认冲刺开启且结束日 2027-01-05', dp.sprintEnabled === true && dp.sprintEndDate === '2027-01-05');
+    ok('自动安排 默认日常配比 180/90/90/0',
+      dp.ratios.math === 180 && dp.ratios.english === 90 && dp.ratios.auto === 90 && dp.ratios.politics === 0);
+    ok('自动安排 默认冲刺配比 120/30/210/0',
+      dp.sprintRatios.math === 120 && dp.sprintRatios.english === 30
+      && dp.sprintRatios.auto === 210 && dp.sprintRatios.politics === 0);
+
+    // 旧备份无 settings.plan：原始校验通过、归一化补默认、不进保护态口径
+    const oldBackup = normalizeState(createDefaultState());
+    oldBackup.timer = freshTimer(false);
+    delete oldBackup.settings.plan;
+    ok('自动安排 旧备份无 plan 原始校验通过', validateRawState(clone(oldBackup)).ok,
+      JSON.stringify(validateRawState(clone(oldBackup)).errors));
+    const oldNorm = normalizeState(clone(oldBackup));
+    ok('自动安排 旧备份归一化补 plan 默认值',
+      oldNorm.settings.plan.dailyMinutes === 360 && oldNorm.settings.plan.sprintEndDate === '2027-01-05');
+    ok('自动安排 旧备份归一化后校验通过', validateState(oldNorm).ok);
+    // 畸形 plan：归一化钳制回落；类型错误原始校验拒绝
+    const badPlan = normalizePlanSettings({ dailyMinutes: 99999, examDate: 'x', sprintEndDate: '2027-02-30',
+      ratios: { math: -5, english: 'a', politics: 60 } });
+    ok('自动安排 畸形 plan 归一化钳制',
+      badPlan.dailyMinutes === 1440 && badPlan.examDate === '2027-12-18'
+      && badPlan.sprintEndDate === '2027-01-05' && badPlan.ratios.math === 0
+      && badPlan.ratios.english === 90 && badPlan.ratios.politics === 60);
+    const evilPlan = clone(oldNorm); evilPlan.settings.plan = 'evil';
+    ok('自动安排 plan 非对象被原始校验拒绝', !validateRawState(evilPlan).ok);
+    const evilRatio = clone(oldNorm); evilRatio.settings.plan.ratios.math = '<script>';
+    ok('自动安排 配比非数字被原始校验拒绝', !validateRawState(evilRatio).ok);
+
+    // 配比分配：冲刺日 / 日常日 / 政治 0 / 总时长折算
+    const allocSprint = planAllocationForDate('2027-01-05');
+    const byKey = arr => Object.fromEntries(arr.map(x => [x.key, x.minutes]));
+    ok('自动安排 冲刺最后一天配比 120/30/210/0',
+      JSON.stringify(byKey(allocSprint)) === JSON.stringify({ math: 120, english: 30, auto: 210, politics: 0 }));
+    ok('自动安排 冲刺后一天切日常配比 180/90/90/0',
+      JSON.stringify(byKey(planAllocationForDate('2027-01-06')))
+        === JSON.stringify({ math: 180, english: 90, auto: 90, politics: 0 }));
+    state.settings.plan.dailyMinutes = 180;
+    ok('自动安排 每日总时长折算配比',
+      JSON.stringify(byKey(planAllocationForDate('2027-01-05')))
+        === JSON.stringify({ math: 60, english: 15, auto: 105, politics: 0 }));
+    state.settings.plan.dailyMinutes = 360;
+
+    // 跨界生成 14 天：2026-12-30 起，冲刺 7 天（至 01-05）+ 日常 7 天
+    const gen1 = generateAutoPlan(14, '2026-12-30');
+    ok('自动安排 跨界生成 42 条（每天 3 科）', gen1.ok && gen1.created === 42 && gen1.skipped === 0,
+      JSON.stringify(gen1));
+    ok('自动安排 政治配比 0 不生成计划/任务/科目',
+      !state.schedules.some(sc => sc.subject === '政治')
+      && !state.tasks.some(t => t.subject === '政治')
+      && !state.subjects.some(x => x.name === '政治'));
+    ok('自动安排 自动创建 3 个科目', gen1.createdSubjects === 3 && state.subjects.length === 3);
+    ok('自动安排 阶段任务复用（冲刺/日常分任务共 5 个）',
+      gen1.createdTasks === 5 && state.tasks.length === 5,
+      state.tasks.map(t => t.name).join('、'));
+    const planOn = (date, subj) => state.schedules.find(sc => sc.date === date && sc.subject === subj);
+    ok('自动安排 01-05 仍冲刺配比与期末任务',
+      planOn('2027-01-05', '自动控制原理').plannedMinutes === 210
+      && planOn('2027-01-05', '自动控制原理').taskName.includes('期末复习'));
+    ok('自动安排 01-06 切日常配比与系统复习任务',
+      planOn('2027-01-06', '自动控制原理').plannedMinutes === 90
+      && planOn('2027-01-06', '数学二').plannedMinutes === 180
+      && planOn('2027-01-06', '英语二').plannedMinutes === 90
+      && planOn('2027-01-06', '自动控制原理').taskName.includes('系统复习'));
+    ok('自动安排 生成计划均为 flexible 且带自动安排备注',
+      state.schedules.every(sc => sc.mode === 'flexible' && sc.note === '自动安排'));
+
+    // 幂等：重复生成不重复建计划/任务/科目
+    const gen2 = generateAutoPlan(14, '2026-12-30');
+    ok('自动安排 重复生成幂等（0 新建 42 跳过）',
+      gen2.created === 0 && gen2.skipped === 42 && state.schedules.length === 42
+      && state.tasks.length === 5 && state.subjects.length === 3);
+    // 已有手动计划不被覆盖/删除
+    const manualTask = { id: 'task_manual_plan', name: '手动任务', content: '', subject: '数学二',
+      subjectId: state.subjects.find(x => x.name === '数学二').id, priority: '普通', due: '',
+      estimate: 45, done: false, archived: false, completed: null, created: today() };
+    state.tasks.push(manualTask);
+    const manualSch = createSchedule({ taskId: manualTask.id, date: '2026-12-30',
+      mode: 'flexible', plannedMinutes: 45, note: '手动' }).schedule;
+    generateAutoPlan(14, '2026-12-30');
+    const manualAfter = findSchedule(manualSch.id);
+    ok('自动安排 不覆盖已有手动计划',
+      !!manualAfter && manualAfter.plannedMinutes === 45 && manualAfter.status === 'planned');
+
+    // 今日计划筛选：只含今天、排除已取消/历史只读
+    resetPlanState();
+    const tToday = ensurePlanTask(PLAN_SUBJECTS[0], '数学二·极限（武忠祥）', 120,
+      ensurePlanSubject(PLAN_SUBJECTS[0]).subject).task;
+    const scToday = createSchedule({ taskId: tToday.id, date: today(), mode: 'flexible', plannedMinutes: 120 }).schedule;
+    createSchedule({ taskId: tToday.id, date: addDaysToDateStr(today(), 1), mode: 'flexible', plannedMinutes: 60 });
+    const scCanceled = createSchedule({ taskId: tToday.id, date: today(), mode: 'flexible', plannedMinutes: 30 }).schedule;
+    transitionSchedule(scCanceled.id, 'cancel', { confirm: true });
+    ok('自动安排 今日计划只含今天未取消计划',
+      todaySchedules().length === 1 && todaySchedules()[0].id === scToday.id);
+    renderTodayPlan();
+    const todayHtml = document.getElementById('todayPlanList').innerHTML;
+    ok('自动安排 今日计划渲染含分组与去专注/完成/跳过',
+      todayHtml.includes('数学二') && todayHtml.includes('data-plan-focus')
+      && todayHtml.includes('data-plan-done') && todayHtml.includes('data-plan-skip'));
+    transitionSchedule(scToday.id, 'done');
+    renderTodayPlan();
+    ok('自动安排 已完成计划有区分样式与状态文案',
+      document.getElementById('todayPlanList').innerHTML.includes('is-done')
+      && document.getElementById('todayPlanList').innerHTML.includes('已完成'));
+
+    // 逾期顺延：两条逾期同任务 → 今天新建一条、旧计划 skip、重复点击幂等
+    resetPlanState();
+    const tOver = ensurePlanTask(PLAN_SUBJECTS[2], '自动控制原理·期末复习（至第六章PID）', 210,
+      ensurePlanSubject(PLAN_SUBJECTS[2]).subject).task;
+    createSchedule({ taskId: tOver.id, date: addDaysToDateStr(today(), -2), mode: 'flexible', plannedMinutes: 210 });
+    createSchedule({ taskId: tOver.id, date: addDaysToDateStr(today(), -1), mode: 'flexible', plannedMinutes: 210 });
+    ok('自动安排 逾期计划可检出 2 条', overdueSchedules().length === 2);
+    const carry1 = carryOverOverdue();
+    ok('自动安排 一键顺延新建今天 1 条并关闭旧计划 2 条',
+      carry1.carried === 1 && carry1.closedOld === 2 && overdueSchedules().length === 0
+      && todaySchedules().length === 1 && todaySchedules()[0].plannedMinutes === 210);
+    ok('自动安排 顺延旧计划为 skipped 保留历史',
+      state.schedules.filter(sc => sc.date < today()).every(sc => sc.status === 'skipped'));
+    const carry2 = carryOverOverdue();
+    ok('自动安排 重复顺延幂等', carry2.carried === 0 && carry2.closedOld === 0
+      && todaySchedules().length === 1);
+    // 今天已有同任务计划时只关闭旧计划不重复新建
+    createSchedule({ taskId: tOver.id, date: addDaysToDateStr(today(), -3), mode: 'flexible', plannedMinutes: 90 });
+    const carry3 = carryOverOverdue();
+    ok('自动安排 今天已有计划时顺延不重复新建',
+      carry3.carried === 0 && carry3.closedOld === 1 && todaySchedules().length === 1);
+
+    // 政治启用（配比 >0）后正常生成
+    resetPlanState();
+    state.settings.plan.sprintEnabled = false;
+    state.settings.plan.ratios = { math: 180, english: 60, auto: 60, politics: 60 };
+    const genPol = generateAutoPlan(1, today());
+    ok('自动安排 政治配比大于 0 后生成政治计划',
+      genPol.created === 4 && state.schedules.some(sc => sc.subject === '政治' && sc.plannedMinutes === 60));
+
+    // 导出兼容：plan 随 settings 落盘，读回校验通过
+    refreshDiskBaseline();
+    ok('自动安排 保存成功且 plan 进导出数据', saveQuiet() === true
+      && JSON.parse(localStorage.getItem(KEY)).settings.plan.ratios.politics === 60);
+    ok('自动安排 落盘数据原始校验通过',
+      validateRawState(JSON.parse(localStorage.getItem(KEY))).ok);
+
+    Object.assign(state, savedParts);
+    invalidateSessionIndex();
+    refreshDiskBaseline();
+  }
+
   // 全部清空：所有 myTomato_ 键消失，其他应用键保留（放最后，会删主数据）
   const clearRes = clearAllAppData();
   ok('P1-12 全部清空成功', clearRes.ok === true && clearRes.remaining.length === 0);
