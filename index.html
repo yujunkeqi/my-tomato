@@ -40,7 +40,7 @@ body{
 button,input,select,textarea{font:inherit}
 button{cursor:pointer;border:0;transition:opacity .15s,transform .1s,background .15s}
 button:active{transform:scale(.98)}
-button:focus-visible,input:focus-visible,select:focus-visible{
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,a:focus-visible,[tabindex]:focus-visible{
   outline:3px solid color-mix(in srgb,var(--accent) 30%,transparent);
   outline-offset:2px;
 }
@@ -690,6 +690,38 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
   .task-item-actions{gap:0}
 }
 
+
+/* ========== P2-4 可访问性与移动端 ========== */
+.visually-hidden{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+/* 触控热区至少 44x44：小视觉元素用伪元素扩热区，不改变视觉大小 */
+.check,.color-dot,.glass-icon-btn{position:relative}
+.check:after{content:"";position:absolute;inset:-12px}
+.color-dot:after{content:"";position:absolute;inset:-9px}
+.glass-icon-btn:after{content:"";position:absolute;inset:-6px}
+.link{min-height:44px;display:inline-flex;align-items:center;padding:10px 8px}
+.mode-tabs button,.glass-seg button,.range-seg button{min-height:44px}
+.quick-times button{min-height:44px}
+.stepper button{min-height:44px}
+.mobile-nav button{min-height:44px}
+.pill,.primary,.secondary,.danger,.glass-btn{min-height:44px}
+.subj-color-input{width:44px;height:44px}
+.custom-range-row input{font-size:16px;min-height:44px}
+.toast{bottom:calc(26px + env(safe-area-inset-bottom))}
+@media(max-width:850px){
+  /* toast 抬到移动端底部导航之上，不遮挡导航 */
+  .toast{bottom:calc(88px + env(safe-area-inset-bottom))}
+  input,select,textarea{font-size:16px} /* 防 iOS 聚焦自动缩放（含自定义日期） */
+}
+@media(max-width:380px){
+  /* 320px 小屏：日历格收紧间距与内边距，7 列不溢出 */
+  .calendar{gap:3px}
+  .day{min-height:52px;padding:5px;font-size:11px}
+  .day .mins{font-size:9px}
+  .heatmap{gap:3px}
+}
+@media (prefers-reduced-motion: reduce){
+  *,*:before,*:after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
+}
 </style>
 </head>
 <body>
@@ -714,12 +746,12 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
     <div><strong>My Tomato <span class="ver-badge">V1.3-dev</span></strong><small>专注 · 记录 · 成长</small></div>
   </div>
   <nav class="nav" id="sideNav">
-    <button class="active" data-page="home"><span class="ico">⌂</span>首页</button>
-    <button data-page="timer"><span class="ico">◷</span>专注计时</button>
-    <button data-page="tasks"><span class="ico">☷</span>任务清单</button>
-    <button data-page="stats"><span class="ico">▥</span>数据统计</button>
-    <button data-page="calendar"><span class="ico">▦</span>学习日历</button>
-    <button data-page="settings"><span class="ico">⚙</span>设置与备份</button>
+    <button class="active" data-page="home" aria-current="page"><span class="ico" aria-hidden="true">⌂</span>首页</button>
+    <button data-page="timer"><span class="ico" aria-hidden="true">◷</span>专注计时</button>
+    <button data-page="tasks"><span class="ico" aria-hidden="true">☷</span>任务清单</button>
+    <button data-page="stats"><span class="ico" aria-hidden="true">▥</span>数据统计</button>
+    <button data-page="calendar"><span class="ico" aria-hidden="true">▦</span>学习日历</button>
+    <button data-page="settings"><span class="ico" aria-hidden="true">⚙</span>设置与备份</button>
   </nav>
   <div class="side-note">本地离线开发版 V1.3-dev · 第一阶段：P0 修复与补充修订<br>数据保存在当前浏览器中。请定期导出 JSON 备份。</div>
 </aside>
@@ -756,7 +788,7 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
   <div class="grid stats4" id="homeMetrics"></div>
   <div class="grid cols2" style="margin-top:16px">
     <div class="card"><div class="card-head"><h3>今日待办</h3><button class="link" onclick="showPage('tasks')">查看全部 →</button></div><div id="homeTasks"></div></div>
-    <div class="card"><div class="card-head"><h3>最近 7 天专注</h3><button class="link" onclick="showPage('stats')">详细统计 →</button></div><canvas class="bar-chart" id="homeChart"></canvas></div>
+    <div class="card"><div class="card-head"><h3>最近 7 天专注</h3><button class="link" onclick="showPage('stats')">详细统计 →</button></div><canvas class="bar-chart" id="homeChart" role="img" aria-label="最近 7 天专注柱状图"></canvas></div>
   </div>
 </section>
 
@@ -765,9 +797,9 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
   <div class="grid cols2">
     <div class="card timer-wrap">
       <div class="mode-tabs">
-        <button class="active" data-mode="pomodoro">番茄钟</button>
-        <button data-mode="countdown">倒计时</button>
-        <button data-mode="stopwatch">正向计时</button>
+        <button class="active" data-mode="pomodoro" aria-pressed="true">番茄钟</button>
+        <button data-mode="countdown" aria-pressed="false">倒计时</button>
+        <button data-mode="stopwatch" aria-pressed="false">正向计时</button>
       </div>
       <div class="timer-ring" id="timerRing">
         <div class="timer-inner">
@@ -813,10 +845,10 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
             <button type="button" data-step-for="focusMins" data-step="5" aria-label="增加专注时长">＋</button>
           </div>
           <div class="quick-times">
-            <button type="button" data-set-for="focusMins" data-value="15">15</button>
-            <button type="button" data-set-for="focusMins" data-value="25">25</button>
-            <button type="button" data-set-for="focusMins" data-value="45">45</button>
-            <button type="button" data-set-for="focusMins" data-value="60">60</button>
+            <button type="button" data-set-for="focusMins" data-value="15" aria-label="专注时长设为 15 分钟">15</button>
+            <button type="button" data-set-for="focusMins" data-value="25" aria-label="专注时长设为 25 分钟">25</button>
+            <button type="button" data-set-for="focusMins" data-value="45" aria-label="专注时长设为 45 分钟">45</button>
+            <button type="button" data-set-for="focusMins" data-value="60" aria-label="专注时长设为 60 分钟">60</button>
           </div>
         </div>
         <div class="field">
@@ -827,9 +859,9 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
             <button type="button" data-step-for="breakMins" data-step="1" aria-label="增加休息时长">＋</button>
           </div>
           <div class="quick-times">
-            <button type="button" data-set-for="breakMins" data-value="5">5</button>
-            <button type="button" data-set-for="breakMins" data-value="10">10</button>
-            <button type="button" data-set-for="breakMins" data-value="15">15</button>
+            <button type="button" data-set-for="breakMins" data-value="5" aria-label="休息时长设为 5 分钟">5</button>
+            <button type="button" data-set-for="breakMins" data-value="10" aria-label="休息时长设为 10 分钟">10</button>
+            <button type="button" data-set-for="breakMins" data-value="15" aria-label="休息时长设为 15 分钟">15</button>
           </div>
         </div>
       </div>
@@ -845,9 +877,9 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
         <div class="field">
           <label for="longEvery">长休息间隔（番茄数）</label>
           <div class="stepper">
-            <button type="button" data-step-for="longEvery" data-step="-1">−</button>
+            <button type="button" data-step-for="longEvery" data-step="-1" aria-label="减少长休息间隔">−</button>
             <input type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" id="longEvery" value="4">
-            <button type="button" data-step-for="longEvery" data-step="1">＋</button>
+            <button type="button" data-step-for="longEvery" data-step="1" aria-label="增加长休息间隔">＋</button>
           </div>
         </div>
       </div>
@@ -866,14 +898,14 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
   <div class="card">
     <div class="card-head"><h3>任务清单</h3><button class="primary" id="addTaskBtn">＋ 添加任务</button></div>
     <div class="toolbar">
-      <select id="taskFilter">
+      <select id="taskFilter" aria-label="按状态筛选任务">
         <option value="all">全部任务</option>
         <option value="todo">未完成</option>
         <option value="done">已完成</option>
         <option value="overdue">已逾期</option>
         <option value="archived">已归档</option>
       </select>
-      <select id="taskSubjectFilter"><option value="all">全部科目</option></select>
+      <select id="taskSubjectFilter" aria-label="按科目筛选任务"><option value="all">全部科目</option></select>
     </div>
     <div id="taskList" style="margin-top:12px"></div>
   </div>
@@ -972,8 +1004,8 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 
       <!-- 分布图 / 时间轴切换 -->
       <div class="glass-seg" id="statsViewSeg">
-        <button class="active" data-view="dist">分布图</button>
-        <button data-view="timeline">时间轴</button>
+        <button class="active" data-view="dist" aria-pressed="true">分布图</button>
+        <button data-view="timeline" aria-pressed="false">时间轴</button>
       </div>
 
       <!-- 主统计面板 -->
@@ -984,24 +1016,24 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
         </div>
 
         <div class="range-seg" id="statsRangeSeg">
-          <button class="active" data-range="day">日</button>
-          <button data-range="week">周</button>
-          <button data-range="month">月</button>
-          <button data-range="all">累计</button>
-          <button data-range="custom">自定义</button>
+          <button class="active" data-range="day" aria-pressed="true">日</button>
+          <button data-range="week" aria-pressed="false">周</button>
+          <button data-range="month" aria-pressed="false">月</button>
+          <button data-range="all" aria-pressed="false">累计</button>
+          <button data-range="custom" aria-pressed="false">自定义</button>
         </div>
 
         <div class="custom-range-row" id="customRangeRow">
-          <input type="date" id="customStart">
+          <input type="date" id="customStart" aria-label="自定义范围开始日期">
           <span>至</span>
-          <input type="date" id="customEnd">
+          <input type="date" id="customEnd" aria-label="自定义范围结束日期">
           <button class="glass-btn" id="applyCustomRange">应用</button>
         </div>
 
         <!-- 分布图模式 -->
         <div id="distViewWrap">
           <div class="pie-wrap">
-            <canvas class="pie-canvas" id="subjectPieCanvas"></canvas>
+            <canvas class="pie-canvas" id="subjectPieCanvas" role="img" aria-label="专注时长分布图"></canvas>
           </div>
           <div class="pie-total-line" id="pieTotalLine">总计 0 分钟</div>
           <div class="dual-legend" id="subjectDualLegend"></div>
@@ -1029,19 +1061,20 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
     <div class="card-head">
       <h3>每月专注时长分布</h3>
       <div class="toolbar">
-        <button class="pill" id="statsMonthPrev">‹</button>
+        <button class="pill" id="statsMonthPrev" aria-label="上个月">‹</button>
         <b id="statsMonthLabel" style="min-width:90px;text-align:center"></b>
-        <button class="pill" id="statsMonthNext">›</button>
+        <button class="pill" id="statsMonthNext" aria-label="下个月">›</button>
       </div>
     </div>
-    <canvas class="bar-chart" id="statsMonthChart"></canvas>
+    <canvas class="bar-chart" id="statsMonthChart" role="img" aria-label="每月专注时长柱状图"></canvas>
   </div>
 
   <!-- 活跃度热力图与每周报告 -->
   <div class="grid cols2" style="margin-top:16px">
     <div class="card">
       <div class="card-head"><h3>学习活跃度</h3><span class="muted small">最近 12 周</span></div>
-      <div class="heatmap" id="heatmap"></div>
+      <div class="heatmap" id="heatmap" role="img" aria-label="最近 12 周学习活跃度热力图"></div>
+      <p class="visually-hidden" id="heatmapSummary"></p>
       <div class="heat-labels"><span>少</span><span>多　专注时长</span></div>
     </div>
     <div class="card">
@@ -1056,7 +1089,7 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
   <div class="card">
     <div class="card-head">
       <h3>学习日历</h3>
-      <div class="toolbar"><button class="pill" id="prevMonth">‹</button><b id="calendarMonth"></b><button class="pill" id="nextMonth">›</button></div>
+      <div class="toolbar"><button class="pill" id="prevMonth" aria-label="上个月">‹</button><b id="calendarMonth"></b><button class="pill" id="nextMonth" aria-label="下个月">›</button></div>
     </div>
     <div class="calendar" id="calendarGrid"></div>
     <div class="muted small" style="margin-top:15px">点击日期查看当天专注记录。彩色标记代表当天有学习记录。</div>
@@ -1072,8 +1105,8 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
   <div class="card">
     <div class="card-head"><h3>统一科目库管理</h3><span class="small muted">任务清单与专注计时共用</span></div>
     <div class="inline-add" style="flex-wrap:wrap">
-      <input id="newSubjectName" placeholder="输入新科目名称，例如：数据结构" maxlength="24" style="min-width:180px">
-      <input id="newSubjectColor" type="color" value="#4b83d1" style="width:44px;height:40px;padding:2px;border:1px solid var(--line);border-radius:10px;background:#fff">
+      <input id="newSubjectName" aria-label="新科目名称" placeholder="输入新科目名称，例如：数据结构" maxlength="24" style="min-width:180px">
+      <input id="newSubjectColor" type="color" aria-label="新科目颜色" value="#4b83d1" style="width:44px;height:40px;padding:2px;border:1px solid var(--line);border-radius:10px;background:#fff">
       <button class="primary" id="addSubjectBtn">＋ 新增科目</button>
     </div>
     <p class="muted small" style="margin:8px 0 0">停用或归档科目不会删除历史专注记录。已归档科目不再出现在普通科目选择列表中，但历史统计与颜色完整保留。</p>
@@ -1083,8 +1116,8 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
   <div class="card" style="margin-top:16px">
     <h3>学习目标</h3>
     <div class="form-row">
-      <div class="field"><label>每日专注目标（小时）</label><input type="number" id="dailyGoal" min="0.5" max="24" step=".5" value="4"></div>
-      <div class="field"><label>每周专注目标（小时）</label><input type="number" id="weeklyGoal" min="1" max="168" value="25"></div>
+      <div class="field"><label for="dailyGoal">每日专注目标（小时）</label><input type="number" id="dailyGoal" min="0.5" max="24" step=".5" value="4"></div>
+      <div class="field"><label for="weeklyGoal">每周专注目标（小时）</label><input type="number" id="weeklyGoal" min="1" max="168" value="25"></div>
     </div>
     <button class="primary" id="saveGoals">保存目标</button>
   </div>
@@ -1111,11 +1144,11 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
     <div class="settings-row">
       <div><b>主题颜色</b><div class="muted small">更改按钮与全局强调色</div></div>
       <div class="toolbar" id="themeChoices">
-        <button class="color-dot" data-color="#e56b55" style="background:#e56b55" aria-label="珊瑚红"></button>
-        <button class="color-dot" data-color="#4b83d1" style="background:#4b83d1" aria-label="蓝色"></button>
-        <button class="color-dot" data-color="#48a879" style="background:#48a879" aria-label="绿色"></button>
-        <button class="color-dot" data-color="#9874c8" style="background:#9874c8" aria-label="紫色"></button>
-        <button class="color-dot" data-color="#d29a35" style="background:#d29a35" aria-label="琥珀色"></button>
+        <button class="color-dot" data-color="#e56b55" style="background:#e56b55" aria-label="珊瑚红" aria-pressed="false"></button>
+        <button class="color-dot" data-color="#4b83d1" style="background:#4b83d1" aria-label="蓝色" aria-pressed="false"></button>
+        <button class="color-dot" data-color="#48a879" style="background:#48a879" aria-label="绿色" aria-pressed="false"></button>
+        <button class="color-dot" data-color="#9874c8" style="background:#9874c8" aria-label="紫色" aria-pressed="false"></button>
+        <button class="color-dot" data-color="#d29a35" style="background:#d29a35" aria-label="琥珀色" aria-pressed="false"></button>
       </div>
     </div>
     <div class="settings-row">
@@ -1125,9 +1158,9 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
     <div class="settings-row">
       <div><b>番茄钟默认时长</b><div class="muted small">专注 / 普通休息 / 长休息（分钟）</div></div>
       <div class="toolbar">
-        <input id="defaultFocus" type="number" min="1" max="600" value="25" style="width:62px" title="专注时长">
-        <input id="defaultBreak" type="number" min="1" max="90" value="5" style="width:58px" title="普通休息">
-        <input id="defaultLongBreak" type="number" min="1" max="120" value="15" style="width:58px" title="长休息">
+        <input id="defaultFocus" type="number" min="1" max="600" value="25" style="width:62px" title="专注时长" aria-label="默认专注时长（分钟）">
+        <input id="defaultBreak" type="number" min="1" max="90" value="5" style="width:58px" title="普通休息" aria-label="默认普通休息时长（分钟）">
+        <input id="defaultLongBreak" type="number" min="1" max="120" value="15" style="width:58px" title="长休息" aria-label="默认长休息时长（分钟）">
         <button class="pill" id="saveTimerDefaults">保存</button>
       </div>
     </div>
@@ -1164,17 +1197,17 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 </div>
 
 <nav class="mobile-nav" id="mobileNav">
-  <button class="active" data-page="home"><span>⌂</span>首页</button>
-  <button data-page="timer"><span>◷</span>计时</button>
-  <button data-page="tasks"><span>☷</span>任务</button>
-  <button data-page="stats"><span>▥</span>统计</button>
-  <button data-page="calendar"><span>▦</span>日历</button>
-  <button data-page="settings"><span>⚙</span>设置</button>
+  <button class="active" data-page="home" aria-current="page"><span aria-hidden="true">⌂</span>首页</button>
+  <button data-page="timer"><span aria-hidden="true">◷</span>计时</button>
+  <button data-page="tasks"><span aria-hidden="true">☷</span>任务</button>
+  <button data-page="stats"><span aria-hidden="true">▥</span>统计</button>
+  <button data-page="calendar"><span aria-hidden="true">▦</span>日历</button>
+  <button data-page="settings"><span aria-hidden="true">⚙</span>设置</button>
 </nav>
 
 <!-- 弹窗：补录/编辑专注记录 -->
-<div class="modal-backdrop" id="recordModal">
-  <div class="modal-box">
+<div class="modal-backdrop" id="recordModal" role="dialog" aria-modal="true" aria-labelledby="recordModalTitle">
+  <div class="modal-box" tabindex="-1">
     <h3 id="recordModalTitle">补录专注记录</h3>
     <form id="recordForm">
       <input type="hidden" id="recEditId">
@@ -1213,9 +1246,9 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 </div>
 
 <!-- 弹窗：快速新增科目 -->
-<div class="modal-backdrop" id="quickSubjModal">
-  <div class="modal-box">
-    <h3>新增自定义科目</h3>
+<div class="modal-backdrop" id="quickSubjModal" role="dialog" aria-modal="true" aria-labelledby="quickSubjTitle">
+  <div class="modal-box" tabindex="-1">
+    <h3 id="quickSubjTitle">新增自定义科目</h3>
     <form id="quickSubjForm">
       <div class="field"><label for="qsName">科目名称</label><input id="qsName" required maxlength="24" placeholder="例如：计算机网络"></div>
       <div class="field"><label for="qsColor">科目颜色</label><input id="qsColor" type="color" value="#4b83d1" style="height:44px;padding:4px"></div>
@@ -1227,7 +1260,7 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
   </div>
 </div>
 
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
 
 <script>
 const KEY = 'myTomato_v1_data';
@@ -3876,6 +3909,11 @@ try {
   });
 } catch (_) {}
 let toastQueue = [], toastBusy = false;
+/* toast 播报级别：保存失败/冲突/数据保护等重要消息用 assertive 立即播报，
+   普通提示 polite 不打断读屏当前内容（P2-4） */
+function toastLiveLevel(msg) {
+  return /失败|冲突|已暂停|保护态|未启用|不能|错误|损坏/.test(String(msg)) ? 'assertive' : 'polite';
+}
 function toast(s) {
   toastQueue.push(String(s));
   if (toastBusy) return;
@@ -3883,10 +3921,71 @@ function toast(s) {
   const showNext = () => {
     const msg = toastQueue.shift();
     if (!msg) { toastBusy = false; t.style.display = 'none'; return; }
-    toastBusy = true; t.textContent = msg; t.style.display = 'block';
+    toastBusy = true;
+    const level = toastLiveLevel(msg);
+    t.setAttribute('aria-live', level);
+    t.setAttribute('role', level === 'assertive' ? 'alert' : 'status');
+    t.textContent = msg; t.style.display = 'block';
     toast.t = setTimeout(() => { t.style.display = 'none'; showNext(); }, 2200);
   };
   showNext();
+}
+
+/* ========== 弹窗共用机制（P2-4）：焦点移入 / Tab 陷阱 / Esc 关闭 / 焦点恢复 ==========
+   两个弹窗共用同一套逻辑，不逐个复制；语义属性在 HTML 上声明
+   （role=dialog / aria-modal / aria-labelledby）。 */
+let _openModalEl = null;
+let _modalReturnFocus = null;
+function modalFocusable(modal) {
+  if (!modal || typeof modal.querySelectorAll !== 'function') return [];
+  return Array.from(modal.querySelectorAll(
+    'button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),a[href],[tabindex]:not([tabindex="-1"])'
+  )).filter(el => el && el.style && el.style.display !== 'none');
+}
+function openModal(id, initialFocusId) {
+  const modal = document.getElementById(id);
+  if (!modal) return null;
+  if (_openModalEl && _openModalEl !== modal) _openModalEl.classList.remove('open');
+  if (!_openModalEl) {
+    const ae = document.activeElement;
+    _modalReturnFocus = (ae && ae !== document.body && typeof ae.focus === 'function') ? ae : null;
+  }
+  _openModalEl = modal;
+  modal.classList.add('open');
+  const initial = initialFocusId ? document.getElementById(initialFocusId) : null;
+  const target = initial || modalFocusable(modal)[0]
+    || (typeof modal.querySelector === 'function' ? modal.querySelector('.modal-box') : null);
+  if (target && typeof target.focus === 'function') target.focus();
+  return modal;
+}
+function closeModal(idOrEl) {
+  const modal = typeof idOrEl === 'string' ? document.getElementById(idOrEl) : (idOrEl || _openModalEl);
+  if (!modal) return;
+  modal.classList.remove('open');
+  if (_openModalEl === modal) _openModalEl = null;
+  const back = _modalReturnFocus;
+  _modalReturnFocus = null;
+  if (back && typeof back.focus === 'function') { try { back.focus(); } catch (_) {} }
+}
+document.addEventListener('keydown', e => {
+  if (!_openModalEl) return;
+  if (e.key === 'Escape') { e.preventDefault(); closeModal(_openModalEl); return; }
+  if (e.key !== 'Tab') return;
+  const items = modalFocusable(_openModalEl);
+  if (!items.length) { e.preventDefault(); return; }
+  const first = items[0], last = items[items.length - 1];
+  const ae = document.activeElement;
+  if (e.shiftKey && (ae === first || !items.includes(ae))) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && (ae === last || !items.includes(ae))) { e.preventDefault(); first.focus(); }
+});
+
+/* 切换按钮组 aria 同步：active 类与 aria-pressed 永远一致（P2-4） */
+function syncPressedButtons(selector, dataKey, value) {
+  document.querySelectorAll(selector).forEach(b => {
+    const on = b.dataset && b.dataset[dataKey] === value;
+    b.classList.toggle('active', !!on);
+    b.setAttribute('aria-pressed', String(!!on));
+  });
 }
 
 /* ========== 统一科目库（含归档机制） ========== */
@@ -3969,6 +4068,14 @@ let statsState = {
   chartMonth: new Date()
 };
 let calMonth = new Date();
+/* 跨午夜跟随标记（潜在风险 8）：跟随「今天/本月」的视图在日期变化时自动推进；
+   用户手动选了历史日期/月份后不再强制跳走。初始均为跟随。 */
+let statsFollowToday = true;
+let customFollowToday = true;
+let chartFollowMonth = true;
+let calFollowMonth = true;
+let calSelectedDate = null;
+let calFollowToday = false;
 let currentPage = 'home'; // 当前可见页：保存后只重绘这一页，切页时再渲染目标页（P2-3）
 /* 月份切换先归到 1 日再增减月，避免 1 月 31 日点下月跳过 2 月（P2-2） */
 function shiftMonthFirst(d, delta) {
@@ -4114,7 +4221,11 @@ function isEditingWithin(id) {
 function showPage(p) {
   currentPage = p;
   document.querySelectorAll('.page').forEach(x => x.classList.toggle('active', x.id === 'page-' + p));
-  document.querySelectorAll('[data-page]').forEach(x => x.classList.toggle('active', x.dataset.page === p));
+  document.querySelectorAll('[data-page]').forEach(x => {
+    const on = x.dataset.page === p;
+    x.classList.toggle('active', on);
+    if (on) x.setAttribute('aria-current', 'page'); else x.removeAttribute('aria-current');
+  });
   document.getElementById('pageTitle').textContent = ({
     home: '今日概览', timer: '专注计时', tasks: '任务清单',
     stats: '数据统计', calendar: '学习日历', settings: '设置与备份'
@@ -4126,10 +4237,15 @@ function showPage(p) {
   if (p === 'tasks') renderTasks();
   if (p === 'timer') renderTimer();
   if (p === 'settings') renderSettings();
-  window.scrollTo({ top: 0, behavior: 'smooth' });
+  const reduceMotion = typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' });
 }
 document.querySelectorAll('[data-page]').forEach(b => b.addEventListener('click', () => showPage(b.dataset.page)));
-document.getElementById('dateText').textContent = new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
+function updateDateText() {
+  document.getElementById('dateText').textContent = new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
+}
+updateDateText();
 
 /* ========== 核心统计指标 ========== */
 function calcActiveDaysSet() {
@@ -4264,10 +4380,10 @@ function taskHTML(t) {
   if (expanded) cls.push('expanded');
   // 有内容 → 名称区域可点击展开；无内容 → 纯文本，不出现任何空白区域
   const titleHTML = hasContent
-    ? `<button type="button" class="task-title-btn" data-expand-task="${escapeHtml(t.id)}" aria-expanded="${expanded}"><span class="task-title">${escapeHtml(t.name)}</span><span class="task-caret" aria-hidden="true">›</span></button>`
+    ? `<button type="button" class="task-title-btn" data-expand-task="${escapeHtml(t.id)}" aria-expanded="${expanded}" aria-label="${escapeHtml((expanded ? '收起' : '展开') + '任务「' + t.name + '」内容')}"><span class="task-title">${escapeHtml(t.name)}</span><span class="task-caret" aria-hidden="true">›</span></button>`
     : `<div class="task-title">${escapeHtml(t.name)}</div>`;
   return `<div class="${cls.join(' ')}">
-    <button class="check ${t.done ? 'done' : ''}" data-check="${escapeHtml(t.id)}"${t.archived ? ' disabled title="已归档任务已冻结，不能勾选完成"' : ''} aria-label="${t.archived ? '已归档，不能勾选' : (t.done ? '取消完成' : '标记完成')}">${t.done ? '✓' : ''}</button>
+    <button class="check ${t.done ? 'done' : ''}" data-check="${escapeHtml(t.id)}"${t.archived ? ' disabled title="已归档任务已冻结，不能勾选完成"' : ''} aria-label="${escapeHtml(t.archived ? '任务「' + t.name + '」已归档，不能勾选' : ((t.done ? '取消完成任务「' : '标记完成任务「') + t.name + '」'))}">${t.done ? '✓' : ''}</button>
     <div class="task-main">
       ${titleHTML}
       <div class="task-meta">
@@ -4350,10 +4466,10 @@ function renderTasks() {
     const linkable = isTaskLinkable(t);
     const why = t.archived ? '已归档任务不能关联专注' : '已完成任务不能关联专注';
     return taskHTML(t) + `<div class="task-item-actions">
-      <button class="link" data-focus-task="${escapeHtml(t.id)}"${linkable ? '' : ' disabled title="' + why + '"'}>去专注</button>
-      <button class="link" data-edit="${escapeHtml(t.id)}">编辑</button>
-      <button class="link" data-archive="${escapeHtml(t.id)}">${t.archived ? '取消归档' : '归档'}</button>
-      <button class="link" style="color:var(--red)" data-delete="${escapeHtml(t.id)}">删除</button>
+      <button class="link" data-focus-task="${escapeHtml(t.id)}"${linkable ? '' : ' disabled title="' + why + '"'} aria-label="${escapeHtml('去专注任务「' + t.name + '」')}">去专注</button>
+      <button class="link" data-edit="${escapeHtml(t.id)}" aria-label="${escapeHtml('编辑任务「' + t.name + '」')}">编辑</button>
+      <button class="link" data-archive="${escapeHtml(t.id)}" aria-label="${escapeHtml((t.archived ? '取消归档任务「' : '归档任务「') + t.name + '」')}">${t.archived ? '取消归档' : '归档'}</button>
+      <button class="link" style="color:var(--red)" data-delete="${escapeHtml(t.id)}" aria-label="${escapeHtml('删除任务「' + t.name + '」')}">删除</button>
     </div>`;
   }).join('') : '<div class="empty">没有符合条件的任务</div>';
   bindChecks();
@@ -4536,7 +4652,7 @@ function renderTimer(light) {
   const t = state.timer;
   mode = t.mode || mode;
   if (!light) {
-    document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+    syncPressedButtons('[data-mode]', 'mode', mode);
   }
 
   const taskSel = document.getElementById('timerTask');
@@ -4932,6 +5048,26 @@ function notifyTimer(body, title) {
 }
 
 let _lastTickDate = today();
+/* 日期变化（跨午夜不关页，潜在风险 8）：跟随今天/本月的视图推进到新日期，
+   手动选的历史日期/月份原样保留；当前页全量刷新一次，今日口径不滞留昨天。 */
+function handleDateChange(oldDate, newDate) {
+  if (!oldDate || !newDate || oldDate === newDate) return false;
+  const delta = Math.round((dateObj(newDate) - dateObj(oldDate)) / 86400000);
+  if (statsFollowToday) statsState.selectedDate = newDate;
+  if (customFollowToday && delta) {
+    statsState.customStart = dateMinus(statsState.customStart, -delta);
+    statsState.customEnd = newDate;
+  }
+  const nd = dateObj(newDate);
+  if (chartFollowMonth) statsState.chartMonth = new Date(nd.getFullYear(), nd.getMonth(), 1);
+  if (calFollowMonth) calMonth = new Date(nd.getFullYear(), nd.getMonth(), 1);
+  if (calFollowToday) calSelectedDate = newDate;
+  updateDateText();
+  renderAll(); // 只重绘当前页（P2-3），stats/calendar/home/timer 的「今天」同步刷新
+  if (currentPage === 'calendar' && calSelectedDate) showDay(calSelectedDate);
+  checkDue(); // 新一天的到期提醒重新检查（按日期去重）
+  return true;
+}
 function tick() {
   const t = state.timer;
   if (!t) return;
@@ -4961,12 +5097,12 @@ function tick() {
         : '专注完成，记录已保存，已回到空闲状态。');
     }
   }
-  // 日期变化（跨午夜不关页）：今日统计口径变了，当前页全量刷新一次
+  // 日期变化（跨午夜不关页）：跟随视图推进、当前页全量刷新（潜在风险 8）
   const nowDate = today();
   if (nowDate !== _lastTickDate) {
+    const oldDate = _lastTickDate;
     _lastTickDate = nowDate;
-    if (currentPage === 'timer') renderTimer();
-    else if (currentPage === 'home') renderHome();
+    handleDateChange(oldDate, nowDate);
     return;
   }
   // 结算已走 save()→renderAll() 全量刷新当前页（含今日统计），不再重复渲染；
@@ -5025,6 +5161,12 @@ document.querySelectorAll('[data-set-for]').forEach(btn => btn.addEventListener(
 function drawBars(id, data, dark = false) {
   const c = document.getElementById(id);
   if (!c) return;
+  // canvas 文本替代（P2-4）：读屏拿到总量、最高值与逐项数据，数据变化时同步更新
+  const totalMins = data.reduce((a, d) => a + (Number(d.minutes) || 0), 0);
+  const peak = data.reduce((a, d) => ((Number(d.minutes) || 0) > (Number(a.minutes) || 0) ? d : a), data[0] || { label: '', minutes: 0 });
+  c.setAttribute('role', 'img');
+  c.setAttribute('aria-label', `柱状图：共 ${fmtMin(totalMins)}，最高 ${peak.label} ${fmtMin(peak.minutes || 0)}。`
+    + data.map(d => `${d.label} ${fmtMin(d.minutes || 0)}`).join('，'));
   const w = c.clientWidth || 500, h = c.clientHeight || 190, ratio = window.devicePixelRatio || 1;
   c.width = w * ratio; c.height = h * ratio;
   const x = c.getContext('2d');
@@ -5057,6 +5199,11 @@ function drawBars(id, data, dark = false) {
 function drawSubjectPie(canvasId, entries, total) {
   const c = document.getElementById(canvasId);
   if (!c) return;
+  c.setAttribute('role', 'img');
+  c.setAttribute('aria-label', entries.length && total > 0
+    ? '专注时长分布图：总计 ' + fmtMin(total) + '。' + entries.map(e =>
+        `${e.name} ${fmtMin(e.minutes)}，占 ${(e.minutes / total * 100).toFixed(1)}%`).join('；')
+    : '专注时长分布图：暂无专注记录');
   const w = c.clientWidth || 380, h = c.clientHeight || 260, ratio = window.devicePixelRatio || 1;
   c.width = w * ratio; c.height = h * ratio;
   const ctx = c.getContext('2d');
@@ -5147,8 +5294,8 @@ function renderStats() {
   const h = Math.floor(dayMins / 60), m = Math.round(dayMins % 60);
   document.getElementById('statsDayDur').innerHTML = h > 0 ? `${h}<small>小时</small>${m}<small>分钟</small>` : `${m}<small>分钟</small>`;
 
-  document.querySelectorAll('#statsViewSeg button').forEach(b => b.classList.toggle('active', b.dataset.view === statsState.view));
-  document.querySelectorAll('#statsRangeSeg button').forEach(b => b.classList.toggle('active', b.dataset.range === statsState.range));
+  syncPressedButtons('#statsViewSeg button', 'view', statsState.view);
+  syncPressedButtons('#statsRangeSeg button', 'range', statsState.range);
   document.getElementById('customRangeRow').classList.toggle('show', statsState.range === 'custom');
   setValueIfNotFocused('customStart', statsState.customStart);
   setValueIfNotFocused('customEnd', statsState.customEnd);
@@ -5236,8 +5383,8 @@ function renderStats() {
           </div>
           <div class="record-actions">
             <b>${durTxt}</b>
-            <button class="link" data-edit-rec="${escapeHtml(s.id)}">编辑</button>
-            <button class="link" style="color:var(--red)" data-del-rec="${escapeHtml(s.id)}">删除</button>
+            <button class="link" data-edit-rec="${escapeHtml(s.id)}" aria-label="${escapeHtml('编辑专注记录「' + getSessionTaskName(s) + ' · ' + name + ' · ' + s.date + ' ' + fmtHM(s.startedAt) + '」')}">编辑</button>
+            <button class="link" style="color:var(--red)" data-del-rec="${escapeHtml(s.id)}" aria-label="${escapeHtml('删除专注记录「' + getSessionTaskName(s) + ' · ' + name + ' · ' + s.date + ' ' + fmtHM(s.startedAt) + '」')}">删除</button>
           </div>
         </div>`;
       }).join('')
@@ -5274,14 +5421,23 @@ function renderStats() {
   });
   drawBars('statsMonthChart', mData, false);
 
-  // 热力图
+  // 热力图（格子 aria-hidden，摘要走 role=img 的 aria-label 与 visually-hidden 文本，P2-4）
   const heat = document.getElementById('heatmap');
+  let heatTotal = 0, heatActive = 0, heatPeak = { date: '', minutes: 0 };
   heat.innerHTML = Array.from({ length: 84 }, (_, i) => {
     const hd = dateMinus(today(), 83 - i);
     const v = minsOnDate(hd);
+    heatTotal += v;
+    if (v > 0) heatActive++;
+    if (v > heatPeak.minutes) heatPeak = { date: hd, minutes: v };
     const level = v === 0 ? 0 : v < 30 ? 1 : v < 90 ? 2 : v < 180 ? 3 : 4;
-    return `<div class="heat" data-v="${level}" title="${hd}：${fmtMin(v)}"></div>`;
+    return `<div class="heat" data-v="${level}" aria-hidden="true" title="${hd}：${fmtMin(v)}"></div>`;
   }).join('');
+  const heatSummary = `最近 12 周共专注 ${fmtMin(heatTotal)}，活跃 ${heatActive} 天`
+    + (heatPeak.minutes > 0 ? `，最高 ${heatPeak.date} ${fmtMin(heatPeak.minutes)}` : '，暂无专注记录');
+  heat.setAttribute('aria-label', '学习活跃度热力图：' + heatSummary);
+  const heatSummaryEl = document.getElementById('heatmapSummary');
+  if (heatSummaryEl) heatSummaryEl.textContent = heatSummary;
 
   // 每周学习报告
   const wk = weekStart(today()), we = weekEnd(today());
@@ -5296,9 +5452,9 @@ function renderStats() {
     <p>本周目标：${state.settings.weeklyGoal} 小时，完成 ${Math.round(thisM / (state.settings.weeklyGoal * 60) * 100)}%。</p>`;
 }
 
-document.getElementById('statsPrevDay').onclick = () => { statsState.selectedDate = dateMinus(statsState.selectedDate, 1); renderStats(); };
-document.getElementById('statsNextDay').onclick = () => { statsState.selectedDate = dateMinus(statsState.selectedDate, -1); renderStats(); };
-document.getElementById('statsTodayBtn').onclick = () => { statsState.selectedDate = today(); renderStats(); };
+document.getElementById('statsPrevDay').onclick = () => { statsState.selectedDate = dateMinus(statsState.selectedDate, 1); statsFollowToday = statsState.selectedDate === today(); renderStats(); };
+document.getElementById('statsNextDay').onclick = () => { statsState.selectedDate = dateMinus(statsState.selectedDate, -1); statsFollowToday = statsState.selectedDate === today(); renderStats(); };
+document.getElementById('statsTodayBtn').onclick = () => { statsState.selectedDate = today(); statsFollowToday = true; renderStats(); };
 document.querySelectorAll('#statsViewSeg button').forEach(b => b.onclick = () => { statsState.view = b.dataset.view; renderStats(); });
 document.querySelectorAll('#statsRangeSeg button').forEach(b => b.onclick = () => { statsState.range = b.dataset.range; renderStats(); });
 /* 自定义范围归一化：起止反序时交换，并让调用方同步输入框与提示（P2-2） */
@@ -5310,11 +5466,17 @@ document.getElementById('applyCustomRange').onclick = () => {
   const r = normalizeCustomRange(document.getElementById('customStart').value, document.getElementById('customEnd').value);
   statsState.customStart = r.start;
   statsState.customEnd = r.end;
+  customFollowToday = r.end === today(); // 结束日为今天则跨午夜整体平移，历史范围不跳
   renderStats(); // renderStats 会把交换后的起止写回输入框，不再反序显示
   if (r.swapped) toast('开始日期晚于结束日期，已自动交换');
 };
-document.getElementById('statsMonthPrev').onclick = () => { statsState.chartMonth = shiftMonthFirst(statsState.chartMonth, -1); renderStats(); };
-document.getElementById('statsMonthNext').onclick = () => { statsState.chartMonth = shiftMonthFirst(statsState.chartMonth, 1); renderStats(); };
+function syncChartFollow() {
+  const now = new Date();
+  chartFollowMonth = statsState.chartMonth.getFullYear() === now.getFullYear()
+    && statsState.chartMonth.getMonth() === now.getMonth();
+}
+document.getElementById('statsMonthPrev').onclick = () => { statsState.chartMonth = shiftMonthFirst(statsState.chartMonth, -1); syncChartFollow(); renderStats(); };
+document.getElementById('statsMonthNext').onclick = () => { statsState.chartMonth = shiftMonthFirst(statsState.chartMonth, 1); syncChartFollow(); renderStats(); };
 document.getElementById('weeklyReportBtn').onclick = () => { renderStats(); toast('本周报告已更新'); };
 
 /* ========== 记录补录与编辑 Modal（支持跨午夜） ========== */
@@ -5330,13 +5492,12 @@ function openRecordModal(editId = '') {
   document.getElementById('recStartTime').value = rec ? fmtHM(rec.startedAt) : '09:00';
   document.getElementById('recEndTime').value = rec ? fmtHM(rec.endedAt) : '09:25';
   document.getElementById('recMinutes').value = rec ? rec.minutes : 25;
-  modal.classList.add('open');
+  openModal('recordModal', 'recSubject');
 }
 document.getElementById('openManualRecordBtn').onclick = () => openRecordModal('');
 document.getElementById('openManualRecordBtn2').onclick = () => openRecordModal('');
-document.getElementById('closeRecordModal').onclick = () => document.getElementById('recordModal').classList.remove('open');
-['recordModal','quickSubjModal'].forEach(id => { const el=document.getElementById(id); el.addEventListener('click', e => { if (e.target === el) el.classList.remove('open'); }); });
-document.addEventListener('keydown', e => { if (e.key === 'Escape') document.querySelectorAll('.modal-backdrop.open').forEach(m => m.classList.remove('open')); });
+document.getElementById('closeRecordModal').onclick = () => closeModal('recordModal');
+['recordModal','quickSubjModal'].forEach(id => { const el=document.getElementById(id); el.addEventListener('click', e => { if (e.target === el) closeModal(id); }); });
 
 /* 补录时长校验：可小于起止跨度（中途休息），但不能超过跨度，
    否则统计时长与时间轴自相矛盾；上限与界面/导入口径一致为 1440（P2-2） */
@@ -5411,7 +5572,7 @@ document.getElementById('recordForm').onsubmit = e => {
   };
   if (editId) {
     const old = state.sessions.find(r => r.id === editId);
-    if (!old) { document.getElementById('recordModal').classList.remove('open'); return; }
+    if (!old) { closeModal('recordModal'); return; }
     const beforeScheduleId = old.scheduleId || '';
     // 关联守卫：记录已绑定存在计划时，不允许编辑把它带到别的任务上；
     // 计划已 orphaned（原任务已删）或所属任务已归档时，记录也不得改动它的进度口径
@@ -5437,7 +5598,7 @@ document.getElementById('recordForm').onsubmit = e => {
     state.sessions.push({ id: uid('ses'), ...payload, taskId: '', scheduleId: '', createdAt: new Date().toISOString(), isManual: true,
       ...(manualDaySecs ? { daySeconds: manualDaySecs } : {}) });
   }
-  document.getElementById('recordModal').classList.remove('open');
+  closeModal('recordModal');
   if (save()) toast(detachedFromSchedule
     ? '专注记录已更新；日期已不在原计划当天，已自动解除计划关联'
     : (editId ? '专注记录已更新' : '补录记录已保存'));
@@ -5448,12 +5609,11 @@ function openQuickSubj(target) {
   quickSubjTarget = target;
   document.getElementById('qsName').value = '';
   document.getElementById('qsColor').value = FALLBACK_COLORS[state.subjects.length % FALLBACK_COLORS.length];
-  document.getElementById('quickSubjModal').classList.add('open');
-  document.getElementById('qsName').focus();
+  openModal('quickSubjModal', 'qsName');
 }
 document.getElementById('quickAddSubjTimer').onclick = () => openQuickSubj('timer');
 document.getElementById('quickAddSubjTask').onclick = () => openQuickSubj('task');
-document.getElementById('closeQuickSubjModal').onclick = () => document.getElementById('quickSubjModal').classList.remove('open');
+document.getElementById('closeQuickSubjModal').onclick = () => closeModal('quickSubjModal');
 document.getElementById('quickSubjForm').onsubmit = e => {
   e.preventDefault();
   const created = addSubject(document.getElementById('qsName').value, document.getElementById('qsColor').value);
@@ -5465,7 +5625,7 @@ document.getElementById('quickSubjForm').onsubmit = e => {
   } else if (quickSubjTarget === 'task') {
     populateSubjectSelect(document.getElementById('taskSubject'), created.id, true, '不指定科目');
   }
-  document.getElementById('quickSubjModal').classList.remove('open');
+  closeModal('quickSubjModal');
 };
 
 /* ========== 学习日历 ========== */
@@ -5478,12 +5638,14 @@ function renderCalendar() {
   for (let n = 1; n <= days; n++) {
     const d = `${y}-${String(m + 1).padStart(2, '0')}-${String(n).padStart(2, '0')}`;
     const v = minsOnDate(d);
-    cells += `<button class="day ${d === today() ? 'today' : ''}" data-day="${d}"><span>${n}</span>${v ? `<span class="mins">${fmtMin(v)}</span>` : ''}</button>`;
+    cells += `<button class="day ${d === today() ? 'today' : ''}" data-day="${d}"${d === today() ? ' aria-current="date"' : ''} aria-label="${escapeHtml(fmtDateCN(d) + (v ? '，专注 ' + fmtMin(v) : '，无专注记录'))}"><span aria-hidden="true">${n}</span>${v ? `<span class="mins" aria-hidden="true">${fmtMin(v)}</span>` : ''}</button>`;
   }
   document.getElementById('calendarGrid').innerHTML = cells;
   document.querySelectorAll('[data-day]').forEach(b => b.onclick = () => showDay(b.dataset.day));
 }
 function showDay(d) {
+  calSelectedDate = d;
+  calFollowToday = d === today(); // 手动选历史日期后跨午夜不强制跳走
   const a = sessionsTouchingRange(d, d);
   document.getElementById('dayDetailTitle').textContent = `${fmtDateCN(d)} 学习记录（当日累计 ${fmtMin(minsOnDate(d))}）`;
   document.getElementById('dayDetail').innerHTML = a.length ? a.map(s => {
@@ -5495,13 +5657,19 @@ function showDay(d) {
     return `<div class="task"><div class="task-main"><b>${escapeHtml(getSessionTaskName(s))}</b><div class="task-meta"><span class="subj-pill"><span class="subj-dot" style="background:${escapeHtml(color)}"></span>${escapeHtml(name)}</span><span>${fmtHM(s.startedAt)} - ${fmtHM(s.endedAt)}</span></div></div><b>${durTxt}</b></div>`;
   }).join('') : `<div class="empty">当天没有专注记录</div>`;
 }
-document.getElementById('prevMonth').onclick = () => { calMonth = shiftMonthFirst(calMonth, -1); renderCalendar(); };
-document.getElementById('nextMonth').onclick = () => { calMonth = shiftMonthFirst(calMonth, 1); renderCalendar(); };
+function syncCalFollow() {
+  const now = new Date();
+  calFollowMonth = calMonth.getFullYear() === now.getFullYear() && calMonth.getMonth() === now.getMonth();
+}
+document.getElementById('prevMonth').onclick = () => { calMonth = shiftMonthFirst(calMonth, -1); syncCalFollow(); renderCalendar(); };
+document.getElementById('nextMonth').onclick = () => { calMonth = shiftMonthFirst(calMonth, 1); syncCalFollow(); renderCalendar(); };
 
 /* ========== 设置页与科目归档管理 ========== */
 function renderSettings() {
   document.querySelectorAll('[data-study-theme]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.studyTheme === (state.settings.theme || 'library'))));
   document.querySelectorAll('[data-bg]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.bg === state.settings.bg)));
+  document.querySelectorAll('[data-color]').forEach(b => b.setAttribute('aria-pressed',
+    String(String(b.dataset.color).toLowerCase() === String(state.settings.color || '').toLowerCase())));
   setValueIfNotFocused('dailyGoal', state.settings.dailyGoal);
   setValueIfNotFocused('weeklyGoal', state.settings.weeklyGoal);
   setValueIfNotFocused('defaultFocus', state.settings.focus);
@@ -5538,14 +5706,14 @@ function renderSettings() {
       : (s.enabled === false ? '<span class="subj-status off">已停用</span>' : '<span class="subj-status">启用中</span>');
     return `<div class="subject-mgr-item ${s.archived ? 'archived' : (s.enabled === false ? 'disabled' : '')}">
       <div class="subj-mgr-left">
-        <input type="color" class="subj-color-input" data-subj-color="${escapeHtml(s.id)}" value="${escapeHtml(s.color)}" title="修改科目颜色">
+        <input type="color" class="subj-color-input" data-subj-color="${escapeHtml(s.id)}" value="${escapeHtml(s.color)}" title="修改科目颜色" aria-label="${escapeHtml('修改科目「' + s.name + '」颜色')}">
         <span class="subj-mgr-name">${escapeHtml(s.name)}</span>
         ${statusBadge}
       </div>
       <div class="subj-mgr-actions">
-        <button class="link" data-subj-rename="${escapeHtml(s.id)}">重命名</button>
-        ${!s.archived ? `<button class="link" data-subj-toggle="${escapeHtml(s.id)}">${s.enabled === false ? '重新启用' : '停用'}</button>` : ''}
-        <button class="link" style="color:${s.archived ? 'var(--green)' : 'var(--muted)'}" data-subj-archive="${escapeHtml(s.id)}">${s.archived ? '取消归档' : '归档'}</button>
+        <button class="link" data-subj-rename="${escapeHtml(s.id)}" aria-label="${escapeHtml('重命名科目「' + s.name + '」')}">重命名</button>
+        ${!s.archived ? `<button class="link" data-subj-toggle="${escapeHtml(s.id)}" aria-label="${escapeHtml((s.enabled === false ? '重新启用科目「' : '停用科目「') + s.name + '」')}">${s.enabled === false ? '重新启用' : '停用'}</button>` : ''}
+        <button class="link" style="color:${s.archived ? 'var(--green)' : 'var(--muted)'}" data-subj-archive="${escapeHtml(s.id)}" aria-label="${escapeHtml((s.archived ? '取消归档科目「' : '归档科目「') + s.name + '」')}">${s.archived ? '取消归档' : '归档'}</button>
       </div>
     </div>`;
   }).join('');
@@ -5699,7 +5867,7 @@ function renderBackupList() {
   listEl.innerHTML = entries.map(e => `
     <div class="settings-row">
       <div><b>${escapeHtml(e.label)}</b><div class="muted small">约 ${formatStorageSize(e.chars)}</div></div>
-      <button class="secondary" data-del-backup="${escapeHtml(e.key)}">删除这份</button>
+      <button class="secondary" data-del-backup="${escapeHtml(e.key)}" aria-label="${escapeHtml('删除' + e.label + '备份')}">删除这份</button>
     </div>`).join('');
 }
 /* 只允许删除已识别的备份键；删除后回读确认。确认弹窗由调用方负责。 */
