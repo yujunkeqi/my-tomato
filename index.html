@@ -1289,6 +1289,24 @@ function weekEnd(d) {
 function escapeHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
+/* 导入数据一律按不可信输入处理：id 只允许字母/数字/下划线/连字符（兼容 uid、subj_math、UUID），
+   并拒绝原型污染保留字；科目颜色只允许 #RRGGBB，杜绝拼入 style 时的 CSS 注入。 */
+const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+function isSafeId(v) {
+  return typeof v === 'string' && SAFE_ID_RE.test(v)
+    && v !== '__proto__' && v !== 'constructor' && v !== 'prototype';
+}
+function isHexColor(v) { return typeof v === 'string' && HEX_COLOR_RE.test(v); }
+/* sessionStartAt 统一为数字毫秒；旧版本曾写入 ISO 字符串，归一化时兼容转换，非法值一律 null。 */
+function normalizeSessionStartAt(v) {
+  if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v;
+  if (typeof v === 'string' && v.trim()) {
+    const ms = new Date(v).getTime();
+    if (Number.isFinite(ms) && ms > 0) return ms;
+  }
+  return null;
+}
 
 /* ========== 跨午夜拆分核心函数 ========== */
 /**
@@ -1418,6 +1436,8 @@ function normalizeState(raw) {
     t.elapsed = clampNum(t.elapsed, 0, 0, 86400 * 30);
     t.pomodoroCount = Math.round(clampNum(t.pomodoroCount, 0, 0, 999));
     if (typeof t.scheduleId !== 'string') t.scheduleId = '';
+    // 旧数据 sessionStartAt 可能是 ISO 字符串，统一收敛为数字毫秒（与校验口径一致，避免自锁）
+    t.sessionStartAt = normalizeSessionStartAt(t.sessionStartAt);
     if (t.running && !Number.isFinite(Number(t.startedAt))) t.running = false;
     s.timer = t;
   }
@@ -1432,7 +1452,7 @@ function normalizeState(raw) {
       // 只把 undefined/null 补成空串；数字等非字符串原样保留，交给 validateState 拒绝（不做类型强转）
       if (o.id === undefined || o.id === null) o.id = '';
       if (o.name === undefined || o.name === null) o.name = '';
-      if (typeof o.color !== 'string' || !o.color) o.color = '#94A3B8';
+      if (!isHexColor(o.color)) o.color = '#94A3B8'; // 非 #RRGGBB 一律回退默认色，防 CSS 注入
       o.enabled = o.enabled !== false;
       o.archived = !!o.archived;
       o.builtIn = !!o.builtIn;
@@ -1633,7 +1653,10 @@ function compareMigration(oldP, next) {
     for (let i = 0; i < Math.min(osub.length, nsub.length); i++) {
       const a = osub[i] || {}, b = nsub[i] || {};
       ['id', 'name', 'color', 'enabled', 'archived', 'builtIn'].forEach(k => {
-        if (a[k] !== undefined && JSON.stringify(a[k]) !== JSON.stringify(b[k])) diffs.push(`科目 ${a.id || i} 的字段 ${k} 被改变`);
+        if (a[k] === undefined) return;
+        // 旧科目颜色非 #RRGGBB 时归一化回退默认色属预期修复，不算数据被改
+        if (k === 'color' && !isHexColor(a[k]) && isHexColor(b[k])) return;
+        if (JSON.stringify(a[k]) !== JSON.stringify(b[k])) diffs.push(`科目 ${a.id || i} 的字段 ${k} 被改变`);
       });
     }
   }
@@ -1654,6 +1677,8 @@ function compareMigration(oldP, next) {
     const a = oldP.timer, b = next.timer || {};
     Object.keys(a).forEach(k => {
       if (allowFill[k] && (a[k] === undefined || a[k] === null || a[k] === '')) return;
+      // sessionStartAt 旧 ISO 字符串 → 数字毫秒属预期类型统一，只要时刻相同就不算被改变
+      if (k === 'sessionStartAt' && normalizeSessionStartAt(a[k]) === normalizeSessionStartAt(b[k])) return;
       if (JSON.stringify(a[k]) !== JSON.stringify(b[k])) diffs.push(`计时器字段 ${k} 被改变`);
     });
   }
@@ -1675,6 +1700,7 @@ function validateState(obj) {
     arr.forEach((x, i) => {
       const id = x && x.id;
       if (!id || typeof id !== 'string') { errors.push(`${label}第 ${i + 1} 项缺少 id`); return; }
+      if (!isSafeId(id)) errors.push(`${label} id 含非法字符：${id}`);
       if (seen.has(id)) errors.push(`${label} id 重复：${id}`);
       seen.add(id);
     });
@@ -1689,10 +1715,22 @@ function validateState(obj) {
     obj.subjects.forEach((x, i) => {
       if (!x || typeof x !== 'object' || Array.isArray(x)) { errors.push(`科目第 ${i + 1} 项不是对象`); return; }
       if (typeof x.id !== 'string' || !x.id) { errors.push(`科目第 ${i + 1} 项缺少 id 或 id 不是字符串`); return; }
+      if (!isSafeId(x.id)) errors.push(`科目 id 含非法字符：${x.id}`);
       if (seenSub.has(x.id)) errors.push(`科目 id 重复：${x.id}`);
       seenSub.add(x.id);
       if (typeof x.name !== 'string' || !x.name.trim()) errors.push(`科目 ${x.id} 缺少名称`);
+      if (!isHexColor(x.color)) errors.push(`科目 ${x.id} 的 color 不是 #RRGGBB 格式`);
     });
+  }
+
+  obj.tasks.forEach(t => {
+    if (t && typeof t.due === 'string' && t.due !== '' && !isValidDateStr(t.due)) {
+      errors.push(`任务 ${t.id} 的 due 不是合法日期`);
+    }
+  });
+  if (obj.timer && typeof obj.timer === 'object'
+      && !(obj.timer.sessionStartAt === null || (typeof obj.timer.sessionStartAt === 'number' && Number.isFinite(obj.timer.sessionStartAt)))) {
+    errors.push('timer.sessionStartAt 只能是 null 或数字毫秒');
   }
 
   obj.schedules.forEach(s => {
@@ -1748,13 +1786,16 @@ function validateRawState(obj) {
     const at = `任务第 ${i + 1} 项`;
     if (!isPlain(t)) { errors.push(`${at}不是对象`); return; }
     if (!isText(t.id) || !t.id) { errors.push(`${at}缺少 id 或 id 不是字符串`); return; }
+    if (!isSafeId(t.id)) errors.push(`任务 id 含非法字符：${t.id}`);
     uniq(t.id, '任务');
     if (!isText(t.name)) errors.push(`任务 ${t.id} 的 name 不是字符串`);
     if (!isText(t.content)) errors.push(`任务 ${t.id} 的 content 不是字符串`);
     if (!isText(t.subject)) errors.push(`任务 ${t.id} 的 subject 不是字符串`);
     if (!isText(t.subjectId)) errors.push(`任务 ${t.id} 的 subjectId 不是字符串`);
+    else if (t.subjectId && !isSafeId(t.subjectId)) errors.push(`任务 ${t.id} 的 subjectId 含非法字符`);
     if (!isText(t.priority)) errors.push(`任务 ${t.id} 的 priority 不是字符串`);
     if (!isText(t.due)) errors.push(`任务 ${t.id} 的 due 不是字符串`);
+    else if (t.due !== '' && !isValidDateStr(t.due)) errors.push(`任务 ${t.id} 的 due 不是合法日期（只能为空或 YYYY-MM-DD）`);
     if (!isNum(t.estimate)) errors.push(`任务 ${t.id} 的 estimate 不是有限数字`);
     if (!isBool(t.done)) errors.push(`任务 ${t.id} 的 done 不是布尔值`);
     if (!isBool(t.archived)) errors.push(`任务 ${t.id} 的 archived 不是布尔值`);
@@ -1769,10 +1810,11 @@ function validateRawState(obj) {
       const at = `科目第 ${i + 1} 项`;
       if (!isPlain(x)) { errors.push(`${at}不是对象`); return; }
       if (!isText(x.id) || !x.id) { errors.push(`${at}缺少 id 或 id 不是字符串`); return; }
+      if (!isSafeId(x.id)) errors.push(`科目 id 含非法字符：${x.id}`);
       if (seenSub.has(x.id)) errors.push(`科目 id 重复：${x.id}`);
       seenSub.add(x.id);
       if (!isText(x.name) || !x.name.trim()) errors.push(`科目 ${x.id} 缺少名称`);
-      if (!isText(x.color) || !x.color) errors.push(`科目 ${x.id} 的 color 不是非空字符串`);
+      if (!isHexColor(x.color)) errors.push(`科目 ${x.id} 的 color 不是 #RRGGBB 格式`);
       if (!isBool(x.enabled)) errors.push(`科目 ${x.id} 的 enabled 不是布尔值`);
       if (!isBool(x.archived)) errors.push(`科目 ${x.id} 的 archived 不是布尔值`);
       if (!isBool(x.builtIn)) errors.push(`科目 ${x.id} 的 builtIn 不是布尔值`);
@@ -1784,6 +1826,7 @@ function validateRawState(obj) {
     const at = `记录第 ${i + 1} 项`;
     if (!isPlain(r)) { errors.push(`${at}不是对象`); return; }
     if (!isText(r.id) || !r.id) { errors.push(`${at}缺少 id 或 id 不是字符串`); return; }
+    if (!isSafeId(r.id)) errors.push(`记录 id 含非法字符：${r.id}`);
     uniq(r.id, '记录');
     if (!isValidDateStr(r.date)) errors.push(`记录 ${r.id} 的 date 不是合法本地日期`);
     if (!isNum(r.minutes) || r.minutes <= 0) errors.push(`记录 ${r.id} 的 minutes 不是正数`);
@@ -1791,9 +1834,13 @@ function validateRawState(obj) {
     ['taskId', 'subject', 'subjectId', 'taskName'].forEach(k => {
       if (!isText(r[k])) errors.push(`记录 ${r.id} 的 ${k} 不是字符串`);
     });
+    ['taskId', 'subjectId'].forEach(k => {
+      if (isText(r[k]) && r[k] && !isSafeId(r[k])) errors.push(`记录 ${r.id} 的 ${k} 含非法字符`);
+    });
     if (!isBool(r.isManual)) errors.push(`记录 ${r.id} 的 isManual 不是布尔值`);
     if (isNaN(timeMs(r.createdAt))) errors.push(`记录 ${r.id} 的 createdAt 缺失或不是合法时间`);
     if (!isText(r.scheduleId)) errors.push(`记录 ${r.id} 缺少 scheduleId 或不是字符串`);
+    else if (r.scheduleId && !isSafeId(r.scheduleId)) errors.push(`记录 ${r.id} 的 scheduleId 含非法字符`);
     const sMs = timeMs(r.startedAt), eMs = timeMs(r.endedAt);
     if (isNaN(sMs)) errors.push(`记录 ${r.id} 的 startedAt 缺失或不是合法时间`);
     if (isNaN(eMs)) errors.push(`记录 ${r.id} 的 endedAt 缺失或不是合法时间`);
@@ -1810,6 +1857,7 @@ function validateRawState(obj) {
     const at = `计划第 ${i + 1} 项`;
     if (!isPlain(s)) { errors.push(`${at}不是对象`); return; }
     if (!isText(s.id) || !s.id) { errors.push(`${at}缺少 id 或 id 不是字符串`); return; }
+    if (!isSafeId(s.id)) errors.push(`计划 id 含非法字符：${s.id}`);
     uniq(s.id, '计划');
     validateScheduleRecord(s, obj, warnings).forEach(e => errors.push(`计划 ${s.id}: ${e}`));
     ['taskName', 'subject', 'subjectId', 'startTime', 'endTime', 'note', 'doneVia', 'doneBySessionId', 'closedBy', 'cancelReason'].forEach(k => {
@@ -1830,14 +1878,22 @@ function validateRawState(obj) {
       if (!['focus', 'break', 'longBreak'].includes(t.phase)) errors.push('timer.phase 非法');
       if (!isBool(t.running)) errors.push('timer.running 不是布尔值');
       if (!(t.startedAt === null || isNum(t.startedAt))) errors.push('timer.startedAt 只能是 null 或数字');
-      if (!(t.sessionStartAt === null || isNum(t.sessionStartAt))) errors.push('timer.sessionStartAt 只能是 null 或数字');
+      // 兼容旧版本落盘的 ISO 字符串（归一化会统一为数字毫秒），其余类型一律拒绝
+      if (!(t.sessionStartAt === null || isNum(t.sessionStartAt)
+        || (isText(t.sessionStartAt) && !isNaN(timeMs(t.sessionStartAt))))) {
+        errors.push('timer.sessionStartAt 只能是 null、数字毫秒或合法时间字符串');
+      }
       ['remaining', 'planned', 'elapsed', 'pomodoroCount'].forEach(k => {
         if (!isNum(t[k]) || t[k] < 0) errors.push(`timer.${k} 不是非负数字`);
       });
       ['taskId', 'subject', 'scheduleId'].forEach(k => {
         if (!isText(t[k])) errors.push(`timer.${k} 不是字符串`);
       });
+      ['taskId', 'scheduleId'].forEach(k => {
+        if (isText(t[k]) && t[k] && !isSafeId(t[k])) errors.push(`timer.${k} 含非法字符`);
+      });
       if (t.subjectId !== undefined && !isText(t.subjectId)) errors.push('timer.subjectId 不是字符串');
+      else if (isText(t.subjectId) && t.subjectId && !isSafeId(t.subjectId)) errors.push('timer.subjectId 含非法字符');
     }
   }
 
@@ -2403,7 +2459,12 @@ function verifyLoadedSnapshotAgainstTxn(rawStr, txnGate) { return __mtTxnModule.
 
 /* 事务式落盘：委托至 __mtTxnModule.commitTransaction */
 function commitStateTransaction(nextState, opts = {}) {
-  return __mtTxnModule.commitTransaction(nextState, opts);
+  const res = __mtTxnModule.commitTransaction(nextState, opts);
+  // 事务提交成功后磁盘已是新数据，同步多标签页基线，避免下一次普通保存误判冲突
+  if (res && res.ok === true && res.state === 'committed') {
+    try { refreshDiskBaseline(); } catch (_) {}
+  }
+  return res;
 }
 
 /* r7：判定“迁移已落盘、遗留 committed 标记”这一可恢复形态（纯只读，不写任何东西）。
@@ -2679,6 +2740,19 @@ function load() {
 }
 
 const state = load();
+/* 多标签页防覆盖：记住“本页最后确认的磁盘主数据字节”。
+   保存前若磁盘已被其他标签页改动（与基线不一致），拒绝整包覆盖，避免静默丢数据。 */
+let lastKnownDiskRaw = null; // null = 基线未知（读取失败），此时保存按冲突处理
+try {
+  const _v = localStorage.getItem(KEY);
+  lastKnownDiskRaw = (_v === null ? '' : _v);
+} catch (_) { lastKnownDiskRaw = null; }
+function refreshDiskBaseline() {
+  try {
+    const v = localStorage.getItem(KEY);
+    lastKnownDiskRaw = (v === null ? '' : v);
+  } catch (_) { lastKnownDiskRaw = null; }
+}
 
 /* 非致命告警（orphaned 矛盾态、审计结构异常等）：只进内存与控制台，
    不写主 KEY、不删改历史审计、不阻断加载；供界面提示与自动化探针读取 */
@@ -2836,8 +2910,11 @@ function validateScheduleRecord(s, st, W) {
   if (!s || typeof s !== 'object' || Array.isArray(s)) return ['不是对象'];
   const warn = m => { if (Array.isArray(W)) W.push(`计划 ${s.id || '(无 id)'}: ${m}`); };
   if (typeof s.id !== 'string' || !s.id) e.push('缺少 id');
+  else if (!isSafeId(s.id)) e.push('id 含非法字符');
+  if (typeof s.subjectId === 'string' && s.subjectId && !isSafeId(s.subjectId)) e.push('subjectId 含非法字符');
   if (typeof s.taskId !== 'string' || !s.taskId) e.push('缺少 taskId');
   else {
+    if (!isSafeId(s.taskId)) e.push('taskId 含非法字符');
     const taskExists = !!(st && Array.isArray(st.tasks) && st.tasks.some(t => t && t.id === s.taskId));
     if (s.orphaned === true) {
       // orphaned 只由“删除任务”产生，此时任务必然已不存在。任务仍在=矛盾态：
@@ -2887,6 +2964,7 @@ function validateScheduleRecord(s, st, W) {
   const doneViaOk = ['', 'manual', 'autoSessions'].includes(s.doneVia);
   if (!doneViaOk) e.push('doneVia 只能是 ""/manual/autoSessions');
   if (typeof s.doneBySessionId !== 'string') e.push('doneBySessionId 不是字符串');
+  else if (s.doneBySessionId && !isSafeId(s.doneBySessionId)) e.push('doneBySessionId 含非法字符');
   if (statusOk) {
     if (s.status === 'done') {
       if (!s.doneVia) e.push('已完成计划必须标明 doneVia');
@@ -3396,20 +3474,58 @@ function unplannedTasks() {
   return state.tasks.filter(t => !t.done && !t.archived && !hasFuturePlan(t.id));
 }
 
-function save() {
-  if (loadFailure) { toast('本地数据损坏，已暂停写入。请先下载损坏数据或导入备份。'); return; }
+/* 普通保存统一入口：返回 true 才表示真的落盘，调用方据此决定是否报成功。
+   三道闸门：①保护态不写；②存在未完成导入事务标记不写（防破坏其他标签页的导入事务）；
+   ③磁盘主数据与本页基线不一致（已被其他标签页修改）不整包覆盖，提示刷新。
+   注意：localStorage 无跨标签页原子 CAS，“读→比对→写”仍有极小竞态窗口，但已消除静默覆盖的常态路径。 */
+function persistState() {
+  if (loadFailure) { toast('本地数据损坏，已暂停写入。请先下载损坏数据或导入备份。'); return false; }
   try {
-    localStorage.setItem(KEY, JSON.stringify(state));
+    const gate = inspectTxnMarkerOnLoad();
+    if (gate && gate.kind !== 'absent') {
+      toast('检测到其他标签页正在导入数据，已暂停保存，请稍后刷新页面。');
+      return false;
+    }
+  } catch (_) {}
+  let nextRaw = '';
+  try { nextRaw = JSON.stringify(state); }
+  catch (e) { toast('保存失败：数据无法序列化，请先导出 JSON 备份。'); return false; }
+  const disk = readMainValue();
+  if (!disk.ok) {
+    toast('保存失败：无法读取本地存储，请先导出 JSON 备份。');
+    return false;
+  }
+  if (disk.value === nextRaw) { lastKnownDiskRaw = disk.value; return true; }
+  if (lastKnownDiskRaw === null || disk.value !== lastKnownDiskRaw) {
+    toast('检测到数据已在其他标签页修改，为避免覆盖已暂停保存。请先导出 JSON 备份本页修改，再刷新页面加载最新数据。');
+    return false;
+  }
+  try {
+    localStorage.setItem(KEY, nextRaw);
   } catch (e) {
     toast('保存失败：本地存储空间不足或被浏览器禁用，请先导出 JSON 备份。');
-    return;
+    return false;
   }
+  lastKnownDiskRaw = nextRaw;
+  return true;
+}
+function save() {
+  if (!persistState()) return false;
   renderAll();
+  return true;
 }
 function saveQuiet() {
-  if (loadFailure) return;
-  try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
+  return persistState();
 }
+/* 其他标签页改动主数据时立即提示；真正的拦截在 persistState 的基线比对。 */
+try {
+  window.addEventListener('storage', e => {
+    if (!e || e.key !== KEY) return;
+    const nv = (e.newValue === null ? '' : e.newValue);
+    if (nv === lastKnownDiskRaw) return;
+    toast('检测到其他标签页修改了数据；为避免覆盖，本页保存已暂停。请先导出 JSON 备份本页修改，再刷新页面。');
+  });
+} catch (_) {}
 let toastQueue = [], toastBusy = false;
 function toast(s) {
   toastQueue.push(String(s));
@@ -3434,7 +3550,7 @@ function findSubject(idOrName) {
 }
 function getSubjectColor(idOrName) {
   const s = findSubject(idOrName);
-  if (s && s.color) return s.color;
+  if (s && isHexColor(s.color)) return s.color; // 非法颜色绝不拼入 style
   if (!idOrName || idOrName === '未分类') return '#94A3B8';
   let h = 0;
   for (let i = 0; i < idOrName.length; i++) h = (h * 31 + idOrName.charCodeAt(i)) >>> 0;
@@ -3451,7 +3567,7 @@ function populateSubjectSelect(el, selectedVal, includeEmpty = true, emptyLabel 
   if (!el) return;
   const active = getActiveSubjects();
   const selected = findSubject(selectedVal);
-  let html = includeEmpty ? `<option value="">${emptyLabel}</option>` : '';
+  let html = includeEmpty ? `<option value="">${escapeHtml(emptyLabel)}</option>` : '';
   html += active.map(s => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)}</option>`).join('');
   if (selected && !active.some(s => s.id === selected.id)) {
     const suffix = selected.archived ? '（已归档）' : '（已停用）';
@@ -3470,13 +3586,13 @@ function addSubject(name, color) {
   const item = {
     id: uid('subj'),
     name: clean,
-    color: color || FALLBACK_COLORS[state.subjects.length % FALLBACK_COLORS.length],
+    color: isHexColor(color) ? color : FALLBACK_COLORS[state.subjects.length % FALLBACK_COLORS.length],
     enabled: true,
     archived: false,
     builtIn: false
   };
   state.subjects.push(item);
-  save();
+  if (!save()) return null;
   toast(`已新增科目：${clean}`);
   return item;
 }
@@ -3727,7 +3843,7 @@ function taskHTML(t) {
       <div class="task-meta">
         <span class="subj-pill"><span class="subj-dot" style="background:${escapeHtml(subjColor)}"></span>${escapeHtml(subjName)}</span>
         <span>预计 ${t.estimate || 0}分钟</span>
-        ${t.due ? `<span>截止 ${t.due}</span>` : ''}
+        ${t.due ? `<span>截止 ${escapeHtml(t.due)}</span>` : ''}
         ${t.archived ? '<span class="tag">已归档</span>' : ''}
       </div>
       ${hasContent ? `<div class="task-content" data-content-for="${escapeHtml(t.id)}"${expanded ? '' : ' hidden'}>${escapeHtml(t.content)}</div>` : ''}
@@ -3759,7 +3875,7 @@ function bindChecks() {
     // V1.3：任务完成 → 关闭其未执行计划（已到期转 skipped，未到期转 canceled），历史统计不变
     const closed = t.done ? autoCloseByTaskDone(t.id) : { skipped: 0, canceled: 0 };
     // 正在专注时把当前关联任务标记完成：计时器不中断，本轮记录仍使用该任务名称
-    save();
+    if (!save()) return;
     if (t.done && (closed.skipped || closed.canceled)) {
       toast(`任务已完成，已关闭 ${closed.skipped + closed.canceled} 个未执行计划`);
     } else {
@@ -3824,8 +3940,7 @@ function renderTasks() {
     const r = archiveTask(t.id, nextArchived);
     if (!r.ok) { toast(r.error); return; }
     if (state.timer && state.timer.taskId === t.id && !state.timer.running) state.timer.taskId = resolveKeepTaskId(t.id);
-    save();
-    toast(t.archived ? `已归档「${t.name}」，已从关联任务列表隐藏` : `已取消归档「${t.name}」`);
+    if (save()) toast(t.archived ? `已归档「${t.name}」，已从关联任务列表隐藏` : `已取消归档「${t.name}」`);
   });
   document.querySelectorAll('[data-delete]').forEach(b => b.onclick = () => {
     const delId = b.dataset.delete;
@@ -3842,8 +3957,7 @@ function renderTasks() {
     if (confirm(`确定删除任务「${t.name}」吗？（不会删除已保存的历史专注记录）` + extra)) {
       const r = deleteTask(delId);
       if (!r.ok) { toast(r.error); return; }
-      save();
-      toast(r.orphaned ? `已删除任务，保留 ${r.orphaned} 条历史计划` : '已删除任务');
+      if (save()) toast(r.orphaned ? `已删除任务，保留 ${r.orphaned} 条历史计划` : '已删除任务');
     }
   });
 }
@@ -3889,7 +4003,7 @@ document.getElementById('taskForm').onsubmit = e => {
   } else {
     state.tasks.push({ ...t, done: false, archived: false, completed: null, created: today() });
   }
-  clearTaskForm(); save(); checkDue(); toast('任务已保存');
+  clearTaskForm(); if (save()) { checkDue(); toast('任务已保存'); }
 };
 document.getElementById('addTaskBtn').onclick = () => { clearTaskForm(); document.getElementById('taskName').focus(); };
 document.getElementById('quickAdd').onclick = () => { showPage('tasks'); clearTaskForm(); document.getElementById('taskName').focus(); };
@@ -4134,7 +4248,7 @@ function startPause() {
     const selectedSubject = findSubject(document.getElementById('timerSubject').value);
     t.subject = selectedSubject ? selectedSubject.name : '';
     t.subjectId = selectedSubject ? selectedSubject.id : '';
-    if (!t.sessionStartAt) t.sessionStartAt = new Date().toISOString();
+    if (!t.sessionStartAt) t.sessionStartAt = Date.now(); // 统一数字毫秒，与校验口径一致
     // P2-4：归档任务禁止启动专注（数据层兜底，不能只靠下拉框过滤）
     const startTask = state.tasks.find(x => x.id === t.taskId);
     if (startTask && startTask.archived) {
@@ -4163,8 +4277,7 @@ function exitBreakToFocus(msg) {
   state.timer.taskId = keepTask;
   state.timer.subject = keepSubj;
   state.timer.pomodoroCount = nextCount;
-  save();
-  toast(msg || (wasLong ? '长休息结束，已重置本轮番茄计数' : '休息结束，可以开始下一轮专注'));
+  if (save()) toast(msg || (wasLong ? '长休息结束，已重置本轮番茄计数' : '休息结束，可以开始下一轮专注'));
 }
 
 function finishTimer(manual = false, opts = {}) {
@@ -4185,6 +4298,7 @@ function finishTimer(manual = false, opts = {}) {
     const minutes = Math.floor(secs / 60);
     const keepTask = t.taskId || '', keepSubj = t.subject || '';
     const prevCount = Number(t.pomodoroCount) || 0;
+    let savedRecordMsg = ''; // 记录落盘成功后才提示，避免保存失败仍报成功
 
     if (minutes >= 1) {
       const task = state.tasks.find(x => x.id === keepTask);
@@ -4224,7 +4338,7 @@ function finishTimer(manual = false, opts = {}) {
       });
       // 关联了计划时段 → 结算后同步进度（达标自动完成；不足只提示，不回退）
       if (linkedSchedule) syncScheduleAfterSession(linkedSchedule);
-      toast(`已保存 ${minutes} 分钟专注记录${chosenSubj ? '（' + chosenSubj + '）' : ''}`);
+      savedRecordMsg = `已保存 ${minutes} 分钟专注记录${chosenSubj ? '（' + chosenSubj + '）' : ''}`;
     } else if (manual) {
       toast('本次不足 1 分钟，未计入统计');
     }
@@ -4235,8 +4349,10 @@ function finishTimer(manual = false, opts = {}) {
       state.timer.mode = mode;
       state.timer.taskId = resolveKeepTaskId(keepTask);
       state.timer.subject = keepSubj;
-      save();
-      toast('检测到上一轮计时已结束，已按计划结束时刻补记，计时器已回到空闲');
+      if (save()) {
+        if (savedRecordMsg) toast(savedRecordMsg);
+        toast('检测到上一轮计时已结束，已按计划结束时刻补记，计时器已回到空闲');
+      }
       return;
     }
 
@@ -4256,10 +4372,12 @@ function finishTimer(manual = false, opts = {}) {
       t.planned = breakSec;
       // 本轮专注已结算，任务若已完成/已归档则不再带入休息阶段
       t.taskId = resolveKeepTaskId(keepTask);
-      save();
-      toast(enterLong
-        ? `完成第 ${newCount} 个番茄！已自动开始长休息（${state.settings.longBreak}分钟）`
-        : `完成第 ${newCount} 个番茄！已自动开始普通休息（${state.settings.brk}分钟）`);
+      if (save()) {
+        if (savedRecordMsg) toast(savedRecordMsg);
+        toast(enterLong
+          ? `完成第 ${newCount} 个番茄！已自动开始长休息（${state.settings.longBreak}分钟）`
+          : `完成第 ${newCount} 个番茄！已自动开始普通休息（${state.settings.brk}分钟）`);
+      }
       return;
     }
 
@@ -4267,7 +4385,7 @@ function finishTimer(manual = false, opts = {}) {
     state.timer.mode = mode;
     state.timer.taskId = resolveKeepTaskId(keepTask);
     state.timer.subject = keepSubj;
-    save();
+    if (save() && savedRecordMsg) toast(savedRecordMsg);
   } finally {
     finishingGuard = false;
   }
@@ -4535,7 +4653,7 @@ function renderStats() {
           return `<div class="tl-item">
             <span class="tl-dot" style="background:${escapeHtml(color)}"></span>
             <div class="tl-top">
-              <span class="tl-time">${statsState.range === 'day' && !isCross ? '' : (isCross ? '' : s.date + ' · ')}${timeRange}</span>
+              <span class="tl-time">${statsState.range === 'day' && !isCross ? '' : (isCross ? '' : escapeHtml(s.date) + ' · ')}${timeRange}</span>
               <span class="tl-dur">${fmtMin(s.minutes)}</span>
             </div>
             <div class="tl-body">
@@ -4569,8 +4687,8 @@ function renderStats() {
           </div>
           <div class="record-actions">
             <b>${fmtMin(s.minutes)}</b>
-            <button class="link" data-edit-rec="${s.id}">编辑</button>
-            <button class="link" style="color:var(--red)" data-del-rec="${s.id}">删除</button>
+            <button class="link" data-edit-rec="${escapeHtml(s.id)}">编辑</button>
+            <button class="link" style="color:var(--red)" data-del-rec="${escapeHtml(s.id)}">删除</button>
           </div>
         </div>`;
       }).join('')
@@ -4593,7 +4711,7 @@ function renderStats() {
       const oldScheduleId = victim ? (victim.scheduleId || '') : '';
       state.sessions = state.sessions.filter(r => r.id !== delId);
       resyncSchedulesAfterSessionChange([oldScheduleId], []);
-      save(); toast('记录已删除');
+      if (save()) toast('记录已删除');
     }
   });
 
@@ -4718,13 +4836,11 @@ document.getElementById('recordForm').onsubmit = e => {
     Object.assign(old, payload);
     // 编辑不改 scheduleId/taskId，但仍按“旧→新”统一重算（同一 id 只同步一次；悬空/已删计划安全跳过）
     resyncSchedulesAfterSessionChange([beforeScheduleId], [old.scheduleId || '']);
-    toast('专注记录已更新');
   } else {
     state.sessions.push({ id: uid('ses'), ...payload, taskId: '', scheduleId: '', createdAt: new Date().toISOString(), isManual: true });
-    toast('补录记录已保存');
   }
   document.getElementById('recordModal').classList.remove('open');
-  save();
+  if (save()) toast(editId ? '专注记录已更新' : '补录记录已保存');
 };
 
 /* ========== 快速新增科目 Modal ========== */
@@ -4815,21 +4931,21 @@ function renderSettings() {
       : (s.enabled === false ? '<span class="subj-status off">已停用</span>' : '<span class="subj-status">启用中</span>');
     return `<div class="subject-mgr-item ${s.archived ? 'archived' : (s.enabled === false ? 'disabled' : '')}">
       <div class="subj-mgr-left">
-        <input type="color" class="subj-color-input" data-subj-color="${s.id}" value="${escapeHtml(s.color)}" title="修改科目颜色">
+        <input type="color" class="subj-color-input" data-subj-color="${escapeHtml(s.id)}" value="${escapeHtml(s.color)}" title="修改科目颜色">
         <span class="subj-mgr-name">${escapeHtml(s.name)}</span>
         ${statusBadge}
       </div>
       <div class="subj-mgr-actions">
-        <button class="link" data-subj-rename="${s.id}">重命名</button>
-        ${!s.archived ? `<button class="link" data-subj-toggle="${s.id}">${s.enabled === false ? '重新启用' : '停用'}</button>` : ''}
-        <button class="link" style="color:${s.archived ? 'var(--green)' : 'var(--muted)'}" data-subj-archive="${s.id}">${s.archived ? '取消归档' : '归档'}</button>
+        <button class="link" data-subj-rename="${escapeHtml(s.id)}">重命名</button>
+        ${!s.archived ? `<button class="link" data-subj-toggle="${escapeHtml(s.id)}">${s.enabled === false ? '重新启用' : '停用'}</button>` : ''}
+        <button class="link" style="color:${s.archived ? 'var(--green)' : 'var(--muted)'}" data-subj-archive="${escapeHtml(s.id)}">${s.archived ? '取消归档' : '归档'}</button>
       </div>
     </div>`;
   }).join('');
 
   document.querySelectorAll('[data-subj-color]').forEach(inp => inp.onchange = e => {
     const s = state.subjects.find(x => x.id === inp.dataset.subjColor);
-    if (s) { s.color = e.target.value; save(); toast(`已更新「${s.name}」颜色`); }
+    if (s) { s.color = e.target.value; if (save()) toast(`已更新「${s.name}」颜色`); }
   });
   document.querySelectorAll('[data-subj-rename]').forEach(btn => btn.onclick = () => {
     const s = state.subjects.find(x => x.id === btn.dataset.subjRename);
@@ -4845,13 +4961,13 @@ function renderSettings() {
     state.tasks.forEach(t => { if (t.subjectId === s.id || t.subject === oldName) { t.subject = clean; t.subjectId = s.id; } });
     state.sessions.forEach(r => { if (r.subjectId === s.id || r.subject === oldName) { r.subject = clean; r.subjectId = s.id; } });
     if (state.timer && state.timer.subject === oldName) { state.timer.subject = clean; state.timer.subjectId = s.id; }
-    save(); toast(`已重命名为「${clean}」并同步历史数据`);
+    if (save()) toast(`已重命名为「${clean}」并同步历史数据`);
   });
   document.querySelectorAll('[data-subj-toggle]').forEach(btn => btn.onclick = () => {
     const s = state.subjects.find(x => x.id === btn.dataset.subjToggle);
     if (!s) return;
     s.enabled = s.enabled === false;
-    save(); toast(s.enabled ? `已重新启用「${s.name}」` : `已停用「${s.name}」（历史记录保留）`);
+    if (save()) toast(s.enabled ? `已重新启用「${s.name}」` : `已停用「${s.name}」（历史记录保留）`);
   });
   document.querySelectorAll('[data-subj-archive]').forEach(btn => btn.onclick = () => {
     const s = state.subjects.find(x => x.id === btn.dataset.subjArchive);
@@ -4860,11 +4976,11 @@ function renderSettings() {
       if (!confirm(`确定归档科目「${s.name}」吗？\n归档后不再出现在普通科目选择列表中，但所有历史记录和颜色会完整保留。`)) return;
       s.archived = true;
       s.enabled = false;
-      save(); toast(`已归档「${s.name}」，历史统计已保留`);
+      if (save()) toast(`已归档「${s.name}」，历史统计已保留`);
     } else {
       s.archived = false;
       s.enabled = true;
-      save(); toast(`已恢复「${s.name}」并重新启用`);
+      if (save()) toast(`已恢复「${s.name}」并重新启用`);
     }
   });
 }
@@ -4877,30 +4993,30 @@ document.getElementById('addSubjectBtn').onclick = () => {
 document.getElementById('saveGoals').onclick = () => {
   state.settings.dailyGoal = +document.getElementById('dailyGoal').value || 4;
   state.settings.weeklyGoal = +document.getElementById('weeklyGoal').value || 25;
-  save(); toast('学习目标已保存');
+  if (save()) toast('学习目标已保存');
 };
 document.getElementById('studyThemeChoices').onclick = e => {
   const b = e.target.closest('[data-study-theme]');
   if (!b) return;
   state.settings.theme = b.dataset.studyTheme;
   state.settings.color = b.dataset.studyTheme === 'night' ? '#D5AD68' : b.dataset.studyTheme === 'campus' ? '#6D927C' : '#355B50';
-  applyTheme(); save(); renderSettings(); toast('备考主题已切换');
+  applyTheme(); const _okTheme = save(); renderSettings(); if (_okTheme) toast('备考主题已切换');
 };
 
 document.getElementById('bgChoices').onclick = e => {
   const b = e.target.closest('[data-bg]');
   if (!b) return;
   state.settings.bg = b.dataset.bg;
-  applyBackground(); save(); renderSettings();
+  applyBackground(); const _okBg = save(); renderSettings();
   const labels = { morning_study: '已切换为「晨光自习室」背景', night_study: '已切换为「深夜自习室」背景', dream_shore: '已切换为「逐梦上岸」横幅背景', solid: '已恢复纯色背景' };
-  toast(labels[state.settings.bg] || '背景已切换');
+  if (_okBg) toast(labels[state.settings.bg] || '背景已切换');
 };
 
 document.getElementById('themeChoices').onclick = e => {
   const b = e.target.closest('[data-color]');
   if (!b) return;
   state.settings.color = b.dataset.color;
-  applyTheme(); save(); toast('主题颜色已更新');
+  applyTheme(); if (save()) toast('主题颜色已更新');
 };
 document.getElementById('saveTimerDefaults').onclick = () => {
   state.settings.focus = Math.max(1, +document.getElementById('defaultFocus').value || 25);
@@ -4911,7 +5027,7 @@ document.getElementById('saveTimerDefaults').onclick = () => {
     state.timer.remaining = state.settings.focus * 60;
     state.timer.planned = state.timer.remaining;
   }
-  save(); toast('计时默认值已保存');
+  if (save()) toast('计时默认值已保存');
 };
 document.getElementById('notifyBtn').onclick = async () => {
   if (!('Notification' in window)) { toast('当前浏览器不支持通知'); return; }
