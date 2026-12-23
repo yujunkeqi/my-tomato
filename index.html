@@ -1335,6 +1335,57 @@ function normalizeSessionStartAt(v) {
   return null;
 }
 
+/* ========== 跨午夜实际运行分配（P1-7） ==========
+   daySeconds：{ 'YYYY-MM-DD': 当天实际运行秒数 }。计时器在每次暂停/结算时把
+   本段运行区间按本地午夜切分累计，暂停空档不计入；结算写入 session。
+   旧记录没有此字段时保持原墙钟比例回退，不改变历史统计口径。
+   timer.daySeconds 为 null 表示本轮在旧版本已开始、此前片段未知，结算不写该字段。 */
+function cleanDaySeconds(v) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+  const keys = Object.keys(v);
+  if (keys.length > 400) return null;
+  const out = {};
+  for (const k of keys.sort()) {
+    const n = v[k];
+    if (!isValidDateStr(k) || typeof n !== 'number' || !Number.isFinite(n) || n < 0 || n > 86400) return null;
+    if (n > 0) out[k] = Math.round(n * 1000) / 1000;
+  }
+  return out;
+}
+function daySecondsTotal(v) {
+  const clean = cleanDaySeconds(v);
+  return clean ? Object.values(clean).reduce((a, b) => a + b, 0) : NaN;
+}
+function daySecondsErrors(v, label, minutes) {
+  if (v === undefined) return [];
+  const clean = cleanDaySeconds(v);
+  if (!clean) return [`${label} 的 daySeconds 不是合法的日期→秒数映射`];
+  const total = Object.values(clean).reduce((a, b) => a + b, 0);
+  if (total > SESSION_MAX_MINUTES * 60) return [`${label} 的 daySeconds 总和超出合理范围`];
+  if (typeof minutes === 'number' && Number.isFinite(minutes)
+      && Math.abs(total - minutes * 60) > 60) {
+    return [`${label} 的 daySeconds 总和与 minutes 不一致`];
+  }
+  return [];
+}
+/* 把一段实际运行区间 [startMs, endMs] 按本地午夜切分累计进 map；异常/超长返回 null。 */
+function addRunSegment(map, startMs, endMs) {
+  if (!map || typeof map !== 'object' || Array.isArray(map)) return null;
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return map;
+  if (endMs - startMs > SESSION_MAX_SPAN_MS) return null;
+  let cursor = startMs, guard = 0;
+  while (cursor < endMs && guard++ <= 400) {
+    const cur = new Date(cursor);
+    const nextMid = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate() + 1, 0, 0, 0, 0).getTime();
+    const segEnd = Math.min(nextMid, endMs);
+    if (!(segEnd > cursor)) return null; // 时区异常兜底，绝不死循环
+    const d = localDateStr(cur);
+    map[d] = Math.round(((map[d] || 0) + (segEnd - cursor) / 1000) * 1000) / 1000;
+    cursor = segEnd;
+  }
+  return cursor >= endMs ? map : null;
+}
+
 /* ========== 跨午夜拆分核心函数 ========== */
 /**
  * 将一条完整专注记录按本地自然日拆分为 [{ date, minutes, session }]
@@ -1345,6 +1396,16 @@ function normalizeSessionStartAt(v) {
 function splitSessionByDay(session) {
   const mins = Math.max(0, Number(session.minutes) || 0);
   if (mins === 0) return [];
+  // 有实际运行分配时精确按日；总和与 minutes 差不足 1 分钟（取整）时按比例缩放保总时长
+  const daySecs = cleanDaySeconds(session.daySeconds);
+  if (daySecs && Object.keys(daySecs).length) {
+    const totalSec = Object.values(daySecs).reduce((a, b) => a + b, 0);
+    if (totalSec > 0 && Math.abs(totalSec - mins * 60) <= 60) {
+      return Object.keys(daySecs).sort()
+        .map(date => ({ date, minutes: daySecs[date] / totalSec * mins, session }))
+        .filter(seg => seg.minutes > 0);
+    }
+  }
   if (!session.startedAt || !session.endedAt) {
     return [{ date: session.date, minutes: mins, session }];
   }
@@ -1393,7 +1454,16 @@ function segmentsInRange(start, end) {
   return getAllDaySegments().filter(seg => seg.date >= start && seg.date <= end);
 }
 function sessionsTouchingRange(start, end) {
-  return state.sessions.filter(s => splitSessionByDay(s).some(seg => seg.date >= start && seg.date <= end));
+  return state.sessions.filter(s => splitSessionByDay(s).some(seg => seg.minutes > 0 && seg.date >= start && seg.date <= end));
+}
+/* 番茄次数统一口径（P1-7）：按分段分钟 > 0 的触及日/区间计数，跨午夜两天各计 1 次；
+   首页、计时页、统计页共用，避免结束日与触及日两套口径。 */
+function pomodoroCountInRange(start, end) {
+  return sessionsTouchingRange(start, end).filter(s => s.mode === 'pomodoro').length;
+}
+function sessionMinutesOnDate(session, d) {
+  return splitSessionByDay(session).filter(seg => seg.date === d)
+    .reduce((a, seg) => a + seg.minutes, 0);
 }
 function minsOnDate(d) {
   return segmentsInRange(d, d).reduce((a, b) => a + b.minutes, 0);
@@ -1418,10 +1488,10 @@ function createDefaultState() {
 /* P1-11 未知字段白名单：导入/加载的数据只保留已知字段，未知字段（含 __proto__ 等）
    一律剥离，不再随保存与导出长期传播、占用配额。v5/v6 合法字段都在表内，不会误杀。 */
 const TASK_FIELDS = ['id', 'name', 'content', 'subject', 'subjectId', 'priority', 'due', 'estimate', 'done', 'archived', 'completed', 'created'];
-const SESSION_FIELDS = ['id', 'date', 'minutes', 'mode', 'taskId', 'subject', 'subjectId', 'taskName', 'isManual', 'createdAt', 'scheduleId', 'startedAt', 'endedAt'];
+const SESSION_FIELDS = ['id', 'date', 'minutes', 'mode', 'taskId', 'subject', 'subjectId', 'taskName', 'isManual', 'createdAt', 'scheduleId', 'startedAt', 'endedAt', 'daySeconds'];
 const SUBJECT_FIELDS = ['id', 'name', 'color', 'enabled', 'archived', 'builtIn'];
 const SETTINGS_FIELDS = ['dailyGoal', 'weeklyGoal', 'focus', 'brk', 'longBreak', 'longEvery', 'color', 'theme', 'bg'];
-const TIMER_FIELDS = ['mode', 'phase', 'running', 'startedAt', 'sessionStartAt', 'remaining', 'elapsed', 'planned', 'taskId', 'subject', 'subjectId', 'pomodoroCount', 'scheduleId'];
+const TIMER_FIELDS = ['mode', 'phase', 'running', 'startedAt', 'sessionStartAt', 'remaining', 'elapsed', 'planned', 'taskId', 'subject', 'subjectId', 'pomodoroCount', 'scheduleId', 'daySeconds'];
 const SCHEDULE_FIELDS = ['id', 'taskId', 'taskName', 'subject', 'subjectId', 'date', 'mode', 'startTime', 'endTime', 'plannedMinutes', 'status', 'note', 'createdAt', 'updatedAt', 'doneAt', 'doneVia', 'doneBySessionId', 'closedAt', 'closedBy', 'cancelReason', 'orphaned', 'staleAutoDone', 'revisions', 'audit'];
 function pickFields(obj, fields) {
   const o = {};
@@ -1446,7 +1516,16 @@ function normalizeState(raw) {
     if (typeof o.name !== 'string') o.name = String(o.name || '');
     return o;
   }) : [];
-  s.sessions = Array.isArray(raw.sessions) ? raw.sessions.map(r => pickFields(r, SESSION_FIELDS)) : [];
+  s.sessions = Array.isArray(raw.sessions) ? raw.sessions.map(r => {
+    const o = pickFields(r, SESSION_FIELDS);
+    if (o.daySeconds !== undefined) {
+      const clean = cleanDaySeconds(o.daySeconds);
+      if (clean && Object.keys(clean).length) o.daySeconds = clean;
+      else if (clean) delete o.daySeconds; // 空映射等同无实际分配，走旧记录回退
+      // 非法映射原样保留，交给 validateState 拒绝，不静默改写
+    }
+    return o;
+  }) : [];
   // P0-1：settings 以默认值为底合并，缺失/非法字段一律回落默认值并收敛到合法区间
   s.settings = Object.assign({}, base.settings, pickFields(raw.settings, SETTINGS_FIELDS));
   const clampNum = (v, def, min, max) => {
@@ -1487,6 +1566,15 @@ function normalizeState(raw) {
     if (typeof t.scheduleId !== 'string') t.scheduleId = '';
     // 旧数据 sessionStartAt 可能是 ISO 字符串，统一收敛为数字毫秒（与校验口径一致，避免自锁）
     t.sessionStartAt = normalizeSessionStartAt(t.sessionStartAt);
+    // daySeconds：合法映射收敛；null=旧轮次片段未知；缺失时已开始的旧轮次同样未知，未开始则空映射
+    if (t.daySeconds === undefined) {
+      const started = !!(t.sessionStartAt || t.running || Number(t.elapsed) > 0
+        || (t.mode !== 'stopwatch' && t.phase === 'focus' && Number(t.remaining) < Number(t.planned)));
+      t.daySeconds = started ? null : {};
+    } else if (t.daySeconds !== null) {
+      const clean = cleanDaySeconds(t.daySeconds);
+      if (clean) t.daySeconds = clean; // 非法原样保留，交给 validateState 拒绝
+    }
     if (t.running && !Number.isFinite(Number(t.startedAt))) t.running = false;
     s.timer = t;
   }
@@ -1778,6 +1866,11 @@ function sessionLimitErrors(r) {
   const errors = [];
   if (!r || typeof r !== 'object') return errors;
   const label = `记录 ${r.id || '(无 id)'}`;
+  daySecondsErrors(r.daySeconds, label, r.minutes).forEach(e => errors.push(e));
+  if (r.daySeconds !== undefined && cleanDaySeconds(r.daySeconds)
+      && !Object.keys(cleanDaySeconds(r.daySeconds)).length) {
+    errors.push(`${label} 的 daySeconds 不能为空映射`);
+  }
   if (typeof r.minutes === 'number' && Number.isFinite(r.minutes) && r.minutes > SESSION_MAX_MINUTES) {
     errors.push(`${label} 的 minutes 超过上限 ${SESSION_MAX_MINUTES}`);
   }
@@ -1859,6 +1952,10 @@ function validateState(obj) {
   if (obj.timer && typeof obj.timer === 'object'
       && !(obj.timer.sessionStartAt === null || (typeof obj.timer.sessionStartAt === 'number' && Number.isFinite(obj.timer.sessionStartAt)))) {
     errors.push('timer.sessionStartAt 只能是 null 或数字毫秒');
+  }
+  if (obj.timer && typeof obj.timer === 'object' && obj.timer.daySeconds !== undefined
+      && obj.timer.daySeconds !== null) {
+    daySecondsErrors(obj.timer.daySeconds, 'timer').forEach(e => errors.push(e));
   }
 
   obj.schedules.forEach(s => {
@@ -2053,6 +2150,9 @@ function validateRawState(obj) {
       if (tooLong(t.subject, 200)) errors.push('timer.subject 过长');
       if (t.subjectId !== undefined && !isText(t.subjectId)) errors.push('timer.subjectId 不是字符串');
       else if (isText(t.subjectId) && t.subjectId && !isSafeId(t.subjectId)) errors.push('timer.subjectId 含非法字符');
+      if (t.daySeconds !== undefined && t.daySeconds !== null) {
+        daySecondsErrors(t.daySeconds, 'timer').forEach(e => errors.push(e));
+      }
     }
   }
 
@@ -3954,7 +4054,7 @@ function renderHome() {
   document.getElementById('goalRemain').textContent = m >= goal ? '今日目标已达成！' : `还差 ${fmtMin(goal - m)} 达成目标`;
   const weekMins = sumSegs(segmentsInRange(dateMinus(today(), 6), today()));
   const streak = calcStreak();
-  const todayPomos = state.sessions.filter(s => s.date === today() && s.mode === 'pomodoro').length;
+  const todayPomos = pomodoroCountInRange(today(), today()); // 与统计页同一触及日口径（P1-7）
   const metrics = [
     ['◷', '今日专注', fmtMin(m)],
     ['🍅', '今日番茄', todayPomos + ' 个'],
@@ -4251,7 +4351,8 @@ function freshTimer(keepCycle = false) {
     taskId: '',
     subject: '',
     scheduleId: '',
-    pomodoroCount: prevCount
+    pomodoroCount: prevCount,
+    daySeconds: {} // 本轮实际运行按日累计（暂停空档不计，P1-7）
   };
 }
 if (!state.timer) state.timer = freshTimer(false);
@@ -4405,7 +4506,7 @@ function renderTimer() {
   document.getElementById('skipBreakBtn').style.display = inBreak ? 'inline-block' : 'none';
   document.getElementById('endBreakBtn').style.display = inBreak ? 'inline-block' : 'none';
 
-  document.getElementById('timerToday').textContent = state.sessions.filter(s => s.date === today() && s.mode === 'pomodoro').length + ' 个番茄';
+  document.getElementById('timerToday').textContent = pomodoroCountInRange(today(), today()) + ' 个番茄'; // 与首页/统计同一口径
   document.getElementById('timerTodayTime').textContent = fmtMin(minsToday()) + ' 专注';
 }
 
@@ -4432,6 +4533,23 @@ document.getElementById('timerSubject').onchange = e => {
   saveQuiet(); renderTimer();
 };
 
+/* 把当前运行片段累计进 timer.daySeconds（暂停/结算时调用）。
+   endMs 显式传入以便恢复结算按计划结束时刻计；倒计时/番茄钟封顶到本段计划结束，
+   迟到的 tick 不把超时部分算进专注。旧轮次 daySeconds=null（片段未知）保持 null。 */
+function accumulateRunSegment(t, endMs) {
+  if (!t || isBreakPhase(t) || !t.running) return;
+  if (t.daySeconds === null) return;
+  if (!t.daySeconds || typeof t.daySeconds !== 'object' || Array.isArray(t.daySeconds)) t.daySeconds = {};
+  const startMs = Number(t.startedAt);
+  let end = Number.isFinite(endMs) ? endMs : Date.now();
+  if (t.mode !== 'stopwatch' && Number.isFinite(startMs) && Number.isFinite(Number(t.remaining))) {
+    end = Math.min(end, startMs + Number(t.remaining) * 1000);
+  }
+  if (!Number.isFinite(startMs) || end <= startMs) return;
+  const next = addRunSegment({ ...t.daySeconds }, startMs, end);
+  t.daySeconds = next; // 超长/异常为 null：结算不写 daySeconds，走旧比例回退
+}
+
 function startPause() {
   const t = state.timer;
   // 到期瞬间点“暂停”：先按到期结算，不能把 remaining=0 存成暂停态，
@@ -4454,6 +4572,7 @@ function startPause() {
     return;
   }
   if (t.running) {
+    accumulateRunSegment(t); // 先累计本段实际运行，暂停空档不进 daySeconds（P1-7）
     if (t.mode === 'stopwatch') t.elapsed = currentElapsed();
     else t.remaining = currentRemaining();
     t.running = false;
@@ -4490,7 +4609,8 @@ function startPause() {
     const selectedSubject = findSubject(document.getElementById('timerSubject').value);
     t.subject = selectedSubject ? selectedSubject.name : '';
     t.subjectId = selectedSubject ? selectedSubject.id : '';
-    if (!t.sessionStartAt) t.sessionStartAt = Date.now(); // 统一数字毫秒，与校验口径一致
+    if (!t.sessionStartAt) { t.sessionStartAt = Date.now(); t.daySeconds = {}; } // 新一轮从空映射累计
+    else if (t.daySeconds === undefined) t.daySeconds = null; // 旧轮次此前片段未知，结算不写精确分配
     // P2-4：归档任务禁止启动专注（数据层兜底，不能只靠下拉框过滤）
     const startTask = state.tasks.find(x => x.id === t.taskId);
     if (startTask && startTask.archived) {
@@ -4565,6 +4685,12 @@ function finishTimer(manual = false, opts = {}) {
         && linkedTask
         && !linkedTask.done
         && !linkedTask.archived) ? linkedPlan.id : '';
+      // 结算前累计最后一段运行（恢复结算按计划结束时刻，手动结束按当前时刻）
+      accumulateRunSegment(t, endDateObj.getTime());
+      const finalDaySecs = cleanDaySeconds(t.daySeconds);
+      const recordDaySeconds = (finalDaySecs && Object.keys(finalDaySecs).length
+        && Math.abs(daySecondsTotal(finalDaySecs) - minutes * 60) <= 60)
+        ? finalDaySecs : undefined;
       state.sessions.push({
         id: uid('ses'),
         date: localDateStr(endDateObj),
@@ -4579,7 +4705,8 @@ function finishTimer(manual = false, opts = {}) {
         endedAt: endDateObj.toISOString(),
         createdAt: new Date().toISOString(),
         isManual: false,
-        scheduleId: linkedSchedule
+        scheduleId: linkedSchedule,
+        ...(recordDaySeconds ? { daySeconds: recordDaySeconds } : {})
       });
       // 关联了计划时段 → 结算后同步进度（达标自动完成；不足只提示，不回退）
       if (linkedSchedule) syncScheduleAfterSession(linkedSchedule);
@@ -4615,6 +4742,7 @@ function finishTimer(manual = false, opts = {}) {
       t.running = true; // 自动启动休息倒计时！
       t.startedAt = Date.now();
       t.sessionStartAt = null;
+      t.daySeconds = {}; // 本轮已结算，休息阶段不累计专注分配
       t.elapsed = 0;
       t.remaining = breakSec;
       t.planned = breakSec;
@@ -4918,6 +5046,10 @@ function renderStats() {
           const name = getSubjectDisplayName(s);
           const color = getSubjectColor(s.subjectId || name);
           const isCross = s.startedAt && s.endedAt && localDateStr(new Date(s.startedAt)) !== localDateStr(new Date(s.endedAt));
+          const rangeMinsOfRec = segmentsInRange(start, end)
+            .filter(seg => seg.session === s).reduce((a, seg) => a + seg.minutes, 0);
+          const durTxt = Math.abs(rangeMinsOfRec - s.minutes) > 0.01
+            ? `本期 ${fmtMin(rangeMinsOfRec)} · 共 ${fmtMin(s.minutes)}` : fmtMin(s.minutes);
           const timeRange = isCross
             ? `${localDateStr(new Date(s.startedAt))} ${fmtHM(s.startedAt)} → ${localDateStr(new Date(s.endedAt))} ${fmtHM(s.endedAt)}`
             : `${fmtHM(s.startedAt)} - ${fmtHM(s.endedAt)}`;
@@ -4925,7 +5057,7 @@ function renderStats() {
             <span class="tl-dot" style="background:${escapeHtml(color)}"></span>
             <div class="tl-top">
               <span class="tl-time">${statsState.range === 'day' && !isCross ? '' : (isCross ? '' : escapeHtml(s.date) + ' · ')}${timeRange}</span>
-              <span class="tl-dur">${fmtMin(s.minutes)}</span>
+              <span class="tl-dur">${durTxt}</span>
             </div>
             <div class="tl-body">
               <span class="tl-subj" style="border-left:3px solid ${escapeHtml(color)}">${escapeHtml(name)}</span>
@@ -4946,6 +5078,9 @@ function renderStats() {
         const color = getSubjectColor(s.subjectId || name);
         const modeTxt = s.mode === 'pomodoro' ? '番茄钟' : s.mode === 'countdown' ? '倒计时' : '正向计时';
         const isCross = s.startedAt && s.endedAt && localDateStr(new Date(s.startedAt)) !== localDateStr(new Date(s.endedAt));
+        const dayMinsOfRec = sessionMinutesOnDate(s, d);
+        const durTxt = Math.abs(dayMinsOfRec - s.minutes) > 0.01
+          ? `当日 ${fmtMin(dayMinsOfRec)} · 共 ${fmtMin(s.minutes)}` : fmtMin(s.minutes);
         return `<div class="record-item">
           <div class="record-main">
             <div class="record-title">
@@ -4957,7 +5092,7 @@ function renderStats() {
             <div class="record-meta">${fmtHM(s.startedAt)} - ${fmtHM(s.endedAt)} · ${modeTxt}</div>
           </div>
           <div class="record-actions">
-            <b>${fmtMin(s.minutes)}</b>
+            <b>${durTxt}</b>
             <button class="link" data-edit-rec="${escapeHtml(s.id)}">编辑</button>
             <button class="link" style="color:var(--red)" data-del-rec="${escapeHtml(s.id)}">删除</button>
           </div>
@@ -5010,7 +5145,7 @@ function renderStats() {
   const prev = dateMinus(wk, 7), prevEnd = dateMinus(wk, 1);
   const thisSegs = segmentsInRange(wk, we), lastSegs = segmentsInRange(prev, prevEnd);
   const thisM = sumSegs(thisSegs), lastM = sumSegs(lastSegs);
-  const thisPomos = sessionsTouchingRange(wk, we).filter(s => s.mode === 'pomodoro').length;
+  const thisPomos = pomodoroCountInRange(wk, we);
   document.getElementById('weeklyReport').innerHTML = `
     <b style="color:var(--text)">本周专注 ${fmtMin(thisM)}</b>
     <p>本周学习 ${new Set(thisSegs.map(s => s.date)).size} 天；完成番茄 ${thisPomos} 个。</p>
@@ -5093,6 +5228,15 @@ function syncRecMins() {
 document.getElementById('recStartTime').onchange = syncRecMins;
 document.getElementById('recEndTime').onchange = syncRecMins;
 
+/* 补录/编辑的 daySeconds：手填时长与起止跨度一致时可按墙钟精确拆分；
+   小于跨度（中途休息、分配未知）则不写，走比例回退，绝不留矛盾分段（P1-7）。 */
+function manualDaySeconds(startMs, endMs, mins) {
+  if (Math.abs((endMs - startMs) / 1000 - mins * 60) > 1) return undefined;
+  const map = addRunSegment({}, startMs, endMs);
+  const clean = cleanDaySeconds(map);
+  return (clean && Object.keys(clean).length) ? clean : undefined;
+}
+
 document.getElementById('recordForm').onsubmit = e => {
   e.preventDefault();
   const editId = document.getElementById('recEditId').value;
@@ -5137,13 +5281,18 @@ document.getElementById('recordForm').onsubmit = e => {
     }
     const beforeDate = old.startedAt ? localDateStr(new Date(old.startedAt)) : old.date;
     Object.assign(old, payload);
+    // 时长/起止改过后旧实际分配失效：能精确重算则重算，否则清除走比例回退
+    const recalcDaySecs = manualDaySeconds(startDt.getTime(), endDt.getTime(), mins);
+    if (recalcDaySecs) old.daySeconds = recalcDaySecs; else delete old.daySeconds;
     // 改到计划日期之外则自动解绑（内部已重算旧计划）；同日编辑仍按“旧→新”统一重算
     detachedFromSchedule = detachScheduleIfDateMoved(old, payload.date, beforeDate);
     if (!detachedFromSchedule) {
       resyncSchedulesAfterSessionChange([beforeScheduleId], [old.scheduleId || '']);
     }
   } else {
-    state.sessions.push({ id: uid('ses'), ...payload, taskId: '', scheduleId: '', createdAt: new Date().toISOString(), isManual: true });
+    const manualDaySecs = manualDaySeconds(startDt.getTime(), endDt.getTime(), mins);
+    state.sessions.push({ id: uid('ses'), ...payload, taskId: '', scheduleId: '', createdAt: new Date().toISOString(), isManual: true,
+      ...(manualDaySecs ? { daySeconds: manualDaySecs } : {}) });
   }
   document.getElementById('recordModal').classList.remove('open');
   if (save()) toast(detachedFromSchedule
@@ -5197,7 +5346,10 @@ function showDay(d) {
   document.getElementById('dayDetail').innerHTML = a.length ? a.map(s => {
     const name = getSubjectDisplayName(s);
     const color = getSubjectColor(s.subjectId || name);
-    return `<div class="task"><div class="task-main"><b>${escapeHtml(getSessionTaskName(s))}</b><div class="task-meta"><span class="subj-pill"><span class="subj-dot" style="background:${escapeHtml(color)}"></span>${escapeHtml(name)}</span><span>${fmtHM(s.startedAt)} - ${fmtHM(s.endedAt)}</span></div></div><b>${fmtMin(s.minutes)}</b></div>`;
+    const dayMinsOfRec = sessionMinutesOnDate(s, d);
+    const durTxt = Math.abs(dayMinsOfRec - s.minutes) > 0.01
+      ? `当日 ${fmtMin(dayMinsOfRec)} · 共 ${fmtMin(s.minutes)}` : fmtMin(s.minutes);
+    return `<div class="task"><div class="task-main"><b>${escapeHtml(getSessionTaskName(s))}</b><div class="task-meta"><span class="subj-pill"><span class="subj-dot" style="background:${escapeHtml(color)}"></span>${escapeHtml(name)}</span><span>${fmtHM(s.startedAt)} - ${fmtHM(s.endedAt)}</span></div></div><b>${durTxt}</b></div>`;
   }).join('') : `<div class="empty">当天没有专注记录</div>`;
 }
 document.getElementById('prevMonth').onclick = () => { calMonth = shiftMonthFirst(calMonth, -1); renderCalendar(); };
