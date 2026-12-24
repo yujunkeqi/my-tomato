@@ -2329,7 +2329,7 @@ async function runSwTests() {
   ok('E 注册失败有提示', html.includes('离线功能未启用'));
   ok('P2-2 统计范围 5 列网格', html.includes('grid-template-columns:repeat(5,minmax(0,1fr))'));
   ok('P2-2 科目管理行用主题变量', html.includes('.subject-mgr-item{') && html.includes('background:var(--bg);'));
-  ok('P2-2 横幅玻璃拟态无深色实底', html.includes('background-color:rgba(255,252,245,.32)') && !html.includes('background-color:#33413a'));
+  ok('P2-2 横幅玻璃拟态无深色实底', html.includes('background-color:rgba(255,252,245,.16)') && !html.includes('background-color:#33413a'));
   ok('P2-2 PNG 页脚随画布高度', html.includes('70, c.height - 50'));
   ok('P2-4 弹窗语义 role/aria-modal/labelledby',
     (html.match(/role="dialog" aria-modal="true" aria-labelledby=/g) || []).length === 4);
@@ -2364,26 +2364,35 @@ async function runSwTests() {
   ok('P2-4 toast 移动端避开底部导航',
     html.includes('.toast{bottom:calc(88px + env(safe-area-inset-bottom))}'));
   // 首页励志横幅玻璃拟态：半透明 + backdrop blur，不得回退深色实底
-  ok('横幅玻璃质感 backdrop-filter 含 iOS 前缀',
-    html.includes('-webkit-backdrop-filter:blur(10px) saturate(1.15)')
-    && html.includes('backdrop-filter:blur(10px) saturate(1.15)'));
+  const bannerBlocks = [...html.matchAll(/(?:^|\n)(?::root\[data-theme="night"\] )?\.motivation-banner\{([^}]*)\}/g)].map(m => m[1]);
+  const bannerBlurs = bannerBlocks.flatMap(b => [...b.matchAll(/backdrop-filter:[^;]*blur\((\d+)px\)/g)].map(m => Number(m[1])));
+  ok('横幅透明无模糊背景清晰透出（无 backdrop blur 或 blur≤2）',
+    bannerBlocks.length >= 2
+    && bannerBlurs.every(b => b <= 2)
+    && bannerBlocks.every(b => !/backdrop-filter/.test(b) || /blur\([0-2]px\)/.test(b)));
   const bannerAlpha = Number((html.match(/\.motivation-banner\{[^}]*background-color:rgba\(255,252,245,([\d.]+)\)/) || [])[1]);
   const bannerNightAlpha = Number((html.match(/data-theme="night"\] \.motivation-banner\{[^}]*background-color:rgba\(28,42,36,([\d.]+)\)/) || [])[1]);
-  ok('横幅半透明背景且非深色实底 alpha≤.40 透出背景',
-    bannerAlpha > 0 && bannerAlpha <= .40
-    && bannerNightAlpha > 0 && bannerNightAlpha <= .40
-    && html.includes('rgba(255,255,255,.08) 0%')
+  ok('横幅近无底玻璃 alpha≤.20 且衬底渐变≤.14 透出背景',
+    bannerAlpha > 0 && bannerAlpha <= .20
+    && bannerNightAlpha > 0 && bannerNightAlpha <= .20
+    && !/\.motivation-banner\{[^}]*min-height:(?:9\d|\d{3,})px/.test(html)
+    && /\.motivation-banner\{[^}]*align-items:center/.test(html)
+    && html.includes('rgba(255,252,245,.14) 100%')
+    && !html.includes('rgba(255,252,245,.58) 100%')
     && !html.includes('background-color:#33413a')
     && !html.includes('rgba(25,28,25,.74)'));
   ok('横幅深色文字与夜间玻璃样式',
     html.includes('.motivation-banner .banner-quote{color:#26332b')
     && html.includes(':root[data-theme="night"] .motivation-banner{')
-    && html.includes('background-color:rgba(28,42,36,.38)'));
+    && html.includes('background-color:rgba(28,42,36,.20)'));
   ok('横幅不再单独铺背景图遮住全局背景',
     !html.includes("bg === 'dream_shore' ? `url("));
   // iOS Safari date/time 固有最小宽度撑开 grid 列：全局锁宽 + 容器列 minmax(0,1fr)
-  ok('date/time 输入框防溢出 box-sizing/max-width/min-width',
-    html.includes('input[type="date"],input[type="time"]{display:block;width:100%;max-width:100%;min-width:0;box-sizing:border-box}')
+  ok('date/time 输入框防溢出 appearance:none+!important锁宽（iOS真机）',
+    html.includes('-webkit-appearance:none;appearance:none;')
+    && html.includes('max-width:100%!important;min-width:0!important')
+    && html.includes('.field input[type="date"],.field input[type="time"]{width:100%!important}')
+    && html.includes('::-webkit-date-and-time-value{text-align:left;margin:0}')
     && html.includes('.field{display:grid;grid-template-columns:minmax(0,1fr)')
     && html.includes('.field input,.field select,.field textarea{width:100%;max-width:100%;min-width:0;box-sizing:border-box;'));
   ok('各处日期/表单容器列可收缩不溢出',
@@ -2399,8 +2408,8 @@ async function runSwTests() {
     html.includes('.task-title-btn{') && html.includes('min-height:44px;\n}')
     && html.includes("document.body.style.overflow = 'hidden'")
     && html.includes('.toast{position:fixed;bottom:26px;pointer-events:none'));
-  ok('整体检查 横幅文字区衬底与饼图标签钳制',
-    html.includes('rgba(255,252,245,.58) 100%')
+  ok('整体检查 横幅衬底已减弱防洗白与饼图标签钳制',
+    html.includes('rgba(255,252,245,.14) 100%') && !html.includes('rgba(255,252,245,.58)')
     && html.includes('ctx.measureText(label).width')
     && html.includes("w < 420 ? `${pct.toFixed(1)}%`"));
   ok('整体检查 SW 只接管首页导航且弱网后台更新',
