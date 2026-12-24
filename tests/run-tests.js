@@ -2106,6 +2106,46 @@ try {
   process.exit(1);
 }
 
+// ===== 补充：每日文案轮换 =====
+try {
+  const sandbox3 = createSandbox(makeStorage());
+  vm.runInContext(code + `
+  // 每日文案轮换：池数量、同日稳定、相邻不同、阶段切换
+  __report('每日文案主池至少60组且字段齐全',
+    DAILY_COPY.length >= 60 && DAILY_COPY.every(c => c.length === 5 && c.every(s => s && s.length >= 4)),
+    'len=' + DAILY_COPY.length);
+  {
+    const plan = getPlanSettings();
+    const bak = { restDays: plan.restDays, sprintEnabled: plan.sprintEnabled, sprintEndDate: plan.sprintEndDate };
+    plan.restDays = []; plan.sprintEnabled = true; plan.sprintEndDate = '2027-01-05';
+    const a1 = dailyCopyFor('2027-03-01'), a2 = dailyCopyFor('2027-03-01');
+    __report('每日文案同日刷新稳定', a1.quote === a2.quote && a1.title === a2.title);
+    let adjacentDiff = true; const seen = new Set();
+    for (let i = 0; i < 64; i++) {
+      const d = dateMinus('2027-03-01', -i);
+      const c = dailyCopyFor(d);
+      if (i && c.quote === dailyCopyFor(dateMinus(d, 1)).quote) adjacentDiff = false;
+      seen.add(c.quote);
+    }
+    __report('每日文案相邻天不同且64天不重复', adjacentDiff && seen.size === 64, 'seen=' + seen.size);
+    plan.restDays = [0];
+    __report('每日文案冲刺期优先期末文案',
+      DAILY_COPY_SPRINT.some(c => c[0] === dailyCopyFor('2026-12-24').quote));
+    __report('每日文案休息日显示休息文案',
+      DAILY_COPY_REST.some(c => c[0] === dailyCopyFor('2026-12-27').quote)); // 周日
+    __report('每日文案目标达成显示完成文案',
+      DAILY_COPY_DONE.some(c => c[0] === dailyCopyFor('2027-03-01', { goalDone: true }).quote));
+    __report('每日文案跨午夜日期切换即换文案',
+      dailyCopyFor('2027-03-01').quote !== dailyCopyFor('2027-03-02').quote
+      && typeof renderDailyCopy === 'function');
+    plan.restDays = bak.restDays; plan.sprintEnabled = bak.sprintEnabled; plan.sprintEndDate = bak.sprintEndDate;
+  }
+
+  `, sandbox3, { filename: 'index-embedded-copy.js' });
+} catch (e) {
+  results.push({ name: '补充 每日文案运行', ok: false, extra: String(e && e.stack || e) });
+}
+
 // ===== 补充：旧 ISO 数据整页重载不进保护态 =====
 try {
   const storage2 = makeStorage();
@@ -2165,7 +2205,7 @@ async function runSwTests() {
   ok('E 注册失败有提示', html.includes('离线功能未启用'));
   ok('P2-2 统计范围 5 列网格', html.includes('grid-template-columns:repeat(5,minmax(0,1fr))'));
   ok('P2-2 科目管理行用主题变量', html.includes('.subject-mgr-item{') && html.includes('background:var(--bg);'));
-  ok('P2-2 横幅有深色底与加深遮罩', html.includes('background-color:#33413a') && html.includes('rgba(25,28,25,.74)'));
+  ok('P2-2 横幅玻璃拟态无深色实底', html.includes('background-color:rgba(255,252,245,.58)') && !html.includes('background-color:#33413a'));
   ok('P2-2 PNG 页脚随画布高度', html.includes('70, c.height - 50'));
   ok('P2-4 弹窗语义 role/aria-modal/labelledby',
     (html.match(/role="dialog" aria-modal="true" aria-labelledby=/g) || []).length === 4);
@@ -2199,7 +2239,20 @@ async function runSwTests() {
     && html.includes('id="scheduleModal" role="dialog"'));
   ok('P2-4 toast 移动端避开底部导航',
     html.includes('.toast{bottom:calc(88px + env(safe-area-inset-bottom))}'));
-
+  // 首页励志横幅玻璃拟态：半透明 + backdrop blur，不得回退深色实底
+  ok('横幅玻璃质感 backdrop-filter 含 iOS 前缀',
+    html.includes('-webkit-backdrop-filter:blur(18px) saturate(1.25)')
+    && html.includes('backdrop-filter:blur(18px) saturate(1.25)'));
+  ok('横幅半透明背景且非深色实底',
+    html.includes('background-color:rgba(255,252,245,.58)')
+    && !html.includes('background-color:#33413a')
+    && !html.includes('rgba(25,28,25,.74)'));
+  ok('横幅深色文字与夜间玻璃样式',
+    html.includes('.motivation-banner .banner-quote{color:#26332b')
+    && html.includes(':root[data-theme="night"] .motivation-banner{')
+    && html.includes('background-color:rgba(28,42,36,.55)'));
+  ok('横幅不再单独铺背景图遮住全局背景',
+    !html.includes("bg === 'dream_shore' ? `url("));
   const ORIGIN = 'https://example.com';
   const keyOf = k => {
     const raw = typeof k === 'string' ? k : k.url;

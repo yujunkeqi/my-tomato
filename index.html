@@ -602,18 +602,29 @@ body{background:var(--bg)}
 :root[data-theme="night"] .welcome.bg-photo p{color:rgba(230,235,225,.86)}
 :root[data-theme="night"] .welcome.bg-photo .eyebrow{color:rgba(220,226,215,.78)}
 
-/* 首页每日励志横幅：横幅式，手机端自动裁切，不遮挡核心内容 */
+/* 首页每日励志横幅：玻璃拟态，与下方卡片一致，透出全局背景图 */
 .motivation-banner{
   position:relative;overflow:hidden;border-radius:var(--radius);
-  background-color:#33413a;background-size:cover;background-position:center 38%;min-height:118px;
+  background-color:rgba(255,252,245,.58);
+  -webkit-backdrop-filter:blur(18px) saturate(1.25);
+  backdrop-filter:blur(18px) saturate(1.25);
+  border:1px solid rgba(255,255,255,.65);
+  min-height:118px;
   display:flex;align-items:flex-end;margin-bottom:16px;box-shadow:var(--shadow);
   width:100%;max-width:100%;box-sizing:border-box;
 }
 .motivation-banner .banner-text{max-width:100%;box-sizing:border-box;overflow-wrap:anywhere;word-break:break-word}
-.motivation-banner:before{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(30,34,30,.08) 0%,rgba(25,28,25,.46) 100%)}
+.motivation-banner:before{content:"";position:absolute;inset:0;background:linear-gradient(150deg,rgba(255,255,255,.28) 0%,rgba(255,255,255,0) 55%);pointer-events:none}
 .motivation-banner .banner-text{position:relative;z-index:1;padding:18px 20px}
-.motivation-banner .banner-quote{color:#fff;font-size:16px;font-weight:700;letter-spacing:.2px;text-shadow:0 2px 10px rgba(0,0,0,.35)}
-.motivation-banner .banner-sub{color:rgba(255,255,255,.86);font-size:12px;margin-top:5px;text-shadow:0 1px 6px rgba(0,0,0,.3)}
+.motivation-banner .banner-quote{color:#26332b;font-size:17px;font-weight:750;letter-spacing:.2px}
+.motivation-banner .banner-sub{color:rgba(38,51,43,.82);font-size:13px;margin-top:5px;font-weight:550}
+:root[data-theme="night"] .motivation-banner{
+  background-color:rgba(28,42,36,.55);
+  border-color:rgba(255,255,255,.20);
+}
+:root[data-theme="night"] .motivation-banner:before{background:linear-gradient(150deg,rgba(255,255,255,.10) 0%,rgba(255,255,255,0) 55%)}
+:root[data-theme="night"] .motivation-banner .banner-quote{color:#F0EEE5}
+:root[data-theme="night"] .motivation-banner .banner-sub{color:rgba(240,238,229,.84)}
 
 /* 设置页背景选项卡片 */
 .bg-choices{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;margin-top:12px}
@@ -651,13 +662,7 @@ body{background:var(--bg)}
 :root[data-theme="campus"][data-bg="night_study"] .welcome.bg-photo:before{
   background:linear-gradient(150deg,rgba(255,253,248,.92) 0%,rgba(255,253,248,.70) 45%,rgba(30,40,35,.42) 100%);
 }
-/* 励志横幅：全主题统一保证白字可读；夜间略加深 */
-.motivation-banner:before{
-  background:linear-gradient(180deg,rgba(30,34,30,.28) 0%,rgba(25,28,25,.74) 100%);
-}
-:root[data-theme="night"] .motivation-banner:before{
-  background:linear-gradient(180deg,rgba(10,14,12,.38) 0%,rgba(8,12,10,.80) 100%);
-}
+/* 励志横幅：玻璃拟态（见上方 .motivation-banner 定义），不再叠深色遮罩 */
 /* 卡片与侧栏在图片背景上保持足够不透明，避免文字与图混叠 */
 :root[data-bg="morning_study"] .card,
 :root[data-bg="night_study"] .card,
@@ -832,8 +837,8 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
   </div>
   <div class="hero">
     <div class="card welcome" id="welcomeCard">
-      <div class="eyebrow">考研加油 · 今天也要认真学习</div>
-      <h2>今天也为目标专注一点。</h2>
+      <div class="eyebrow" id="welcomeEyebrow">考研加油 · 今天也要认真学习</div>
+      <h2 id="welcomeTitle">今天也为目标专注一点。</h2>
       <p id="welcomeText">把大目标拆成今天能完成的小任务。</p>
       <button class="primary" onclick="showPage('timer')">开始专注　→</button>
     </div>
@@ -5479,10 +5484,8 @@ function paintBackground(bg, src) {
       welcome.style.backgroundImage = '';
     }
   }
-  // 励志横幅：逐梦上岸作横幅背景
-  if (banner) {
-    banner.style.backgroundImage = bg === 'dream_shore' ? `url("${src}")` : '';
-  }
+  // 励志横幅：玻璃拟态透出全局背景，不再单独铺图（避免实底遮住背景）
+  if (banner) banner.style.backgroundImage = '';
 }
 function clearBackgroundLayers() {
   const layer = document.getElementById('bgLayer');
@@ -5573,6 +5576,117 @@ function showPage(p) {
   window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' });
 }
 document.querySelectorAll('[data-page]').forEach(b => b.addEventListener('click', () => showPage(b.dataset.page)));
+/* ========== 每日文案：按日期确定性轮换，同日不变、每天不同 ========== */
+/* 每组：[横幅标题, 横幅副题, 欢迎区眉题, 欢迎区标题, 欢迎区正文] */
+const DAILY_COPY = [
+['每一页，都在靠近录取通知书','把今天的努力，交给时间去回答。','考研加油 · 今天也要认真学习','今天也为目标专注一点。','把大目标拆成今天能完成的小任务。'],
+['极限的每一步，都算数','先弄懂定义，再追求速度。','数学二 · 武忠祥','今天把极限再推进一步。','例题做透一道，胜过泛泛翻十页。'],
+['单词见得多了，就认识了','重复不是枯燥，是在加固记忆。','英语二 · 单词','今天先和单词见个面。','不用一次记住，见面次数够了自然熟。'],
+['传递函数里，藏着系统的脾气','画一张框图，思路就清楚一半。','自动控制原理 · 胡寿松','今天把系统看得更透一点。','先分清开环闭环，再动手计算。'],
+['慢一点没关系，别停下来','进度是走出来的，不是比出来的。','备考日常','按自己的节奏往前走。','今天完成计划里的一小块就很好。'],
+['错题是送上门的老师','把错因写下来，下次就少错一次。','复盘时刻','今天认真看看错题。','错在哪里，比对了多少更重要。'],
+['导数是变化率，先感受再计算','理解几何意义，公式就活了。','数学二 · 高数','今天和导数打个照面。','从切线斜率想起，一步步来。'],
+['长难句拆开，就不难了','先找主干，再看修饰。','英语二 · 阅读','今天拆一句长难句。','主谓宾找准，剩下的都是配角。'],
+['稳定性，先于一切指标','劳斯判据排一排，符号别看错。','自动控制原理','今天练一练稳定性判断。','表格列整齐，结论自然清楚。'],
+['休息也是计划的一部分','学累了就停一停，回来更专注。','劳逸结合','今天记得给自己留口气。','番茄钟的休息时间，安心休息。'],
+['积分是累积，学习也是','每天一点点，面积会变大。','数学二 · 高数','今天积累一小块面积。','不定积分先认准基本公式。'],
+['阅读的答案，都在原文里','定位到句子，再比较选项。','英语二 · 阅读','今天做阅读慢一点、准一点。','不凭感觉选，凭依据选。'],
+['根轨迹画的是趋势','渐近线和分离点，先标出来。','自动控制原理','今天描一描根轨迹。','参数变化时，极点往哪走要心中有数。'],
+['状态不好时，降低难度不降低标准','做简单题保持手感，也是前进。','备考日常','今天状态一般也没关系。','把任务调小，先动起来。'],
+['线代的秩，是空间的维度','行变换别跳步，秩就不会错。','数学二 · 线性代数','今天练一练矩阵的秩。','初等变换一步一步写清楚。'],
+['作文模板要背，更要会用','先仿写，再慢慢变成自己的。','英语二 · 写作','今天积累两个好句子。','好句用在对的地方才加分。'],
+['频率特性，幅值相位一起看','伯德图描点，渐近线辅助。','自动控制原理','今天看一看频率响应。','转折频率处，斜率变化要留意。'],
+['计划赶不上变化时，先保底','完成最重要的那一件，就不算白过。','备考日常','今天先保住核心任务。','其余的顺延，明天再战。'],
+['中值定理，条件先行','连续可导确认好，再套定理。','数学二 · 高数','今天把定理条件背熟。','条件对了，结论才站得住。'],
+['完形填空，先读懂再选','上下文逻辑，比词义更关键。','英语二 · 完形','今天做完形先通读一遍。','转折和因果词，是解题的路标。'],
+['PID 三个参数，各管一摊','比例管快慢，积分消余差，微分看趋势。','自动控制原理 · PID','今天把 PID 再理一遍。','调参先想清楚每个参数的作用。'],
+['早起的半小时，记忆最清楚','把难背的放在清晨。','备考日常','今天从最难的那块开始。','先啃硬骨头，后面就轻松了。'],
+['多元函数，先分清偏导全微分','可微条件别记混。','数学二 · 高数','今天梳理多元微分。','画个关系图，概念就不打架了。'],
+['翻译要顺，先理解后表达','中文通顺，比逐词对应更重要。','英语二 · 翻译','今天练一句翻译。','先把意思说清，再修饰语言。'],
+['时域指标，超调和调节时间','二阶系统公式，参数对应好。','自动控制原理','今天算一算时域指标。','阻尼比决定振荡，先判断再计算。'],
+['手机放远一点，专注近一点','环境简单，意志力就省一点。','专注习惯','今天给专注留个干净桌面。','只留书、笔和番茄钟。'],
+['二重积分，画图是第一步','区域画对，次序就好选。','数学二 · 高数','今天练二重积分先画图。','对称性用得好，计算少一半。'],
+['新题型靠逻辑，不靠运气','段落主旨对号入座。','英语二 · 新题型','今天练练段落匹配。','先看选项关键词，再回原文定位。'],
+['校正装置，串联还是反馈','先看题目要求，再选结构。','自动控制原理','今天想一想校正思路。','超前滞后，各解决什么问题要分清。'],
+['一周回头看，进步看得见','统计页的曲线，是你的足迹。','每周复盘','今天看看这一周的记录。','哪科学得少，下周补一点。'],
+['级数收敛，先判类型','正项交错幂级数，方法各不同。','数学二 · 高数','今天判一判级数收敛。','比值根值比较，按顺序试。'],
+['听力之外，语感靠朗读','读出声来，句子就记住了。','英语二 · 语感','今天朗读十分钟英文。','不求多，求每天都读。'],
+['状态空间，A 矩阵是核心','能控能观，秩判据走一遍。','自动控制原理','今天练状态空间表达式。','写标准型时，符号别写反。'],
+['难题卡住时，先跳过','回头再看，往往就通了。','备考日常','今天卡住别硬耗。','标记一下，先做后面的。'],
+['微分方程，先认类型','可分离、齐次、线性，分类清楚再解。','数学二 · 高数','今天练微分方程分类。','通解特解，初始条件别忘代。'],
+['真题是最好的模拟题','做一套，复盘一套。','英语二 · 真题','今天认真对待一套真题。','错题选项为什么错，要说得清。'],
+['非线性系统，相平面看轨迹','奇点类型，先判断再画。','自动控制原理','今天看一看相轨迹。','描述函数法，条件先确认。'],
+['睡个好觉，明天记得更牢','睡眠是记忆的整理时间。','备考日常','今晚别熬太晚。','学完的今天，交给睡眠去巩固。'],
+['特征值，是矩阵的指纹','求法固定，计算仔细。','数学二 · 线性代数','今天练特征值与特征向量。','特征方程展开时别算错符号。'],
+['单词背了忘，忘了再背','遗忘是正常的，复习是答案。','英语二 · 单词','今天复习昨天的单词。','间隔复习，记得更久。'],
+['离散系统，Z 变换打头阵','采样周期别漏写。','自动控制原理','今天接触一下离散系统。','脉冲传递函数，步骤按顺序来。'],
+['把焦虑写下来，它就变小了','写清担心的事，再逐个解决。','心态调整','今天心里乱时先写一写。','能控制的做好，不能的放下。'],
+['曲线积分，方向决定符号','起点终点看清楚。','数学二 · 高数','今天练曲线积分注意方向。','格林公式条件，闭区域先确认。'],
+['阅读速度，靠词汇量托底','生词少了，速度自然快。','英语二 · 阅读','今天边读边记生词。','一篇文章记五个高频词就够。'],
+['稳态误差，型别先判断','0 型 I 型 II 型，公式对应好。','自动控制原理','今天算一算稳态误差。','输入信号类型，别看错。'],
+['完成比完美更重要','先做完一轮，再慢慢打磨。','备考日常','今天先完成，再优化。','第一遍粗糙一点没关系。'],
+['概率的分布，先分清离散连续','期望方差，公式别串。','数学二 · 概率','今天梳理常见分布。','每个分布的背景，理解了就好记。'],
+['作文开头，简洁有力','第一句定调，后面展开。','英语二 · 写作','今天练一个作文开头。','图表作文先描述趋势再分析。'],
+['梅森公式，通路回路数清楚','前向通路一条条列。','自动控制原理','今天练信号流图。','不接触回路，别漏乘。'],
+['同伴的进度，不是你的标尺','每个人的起点和节奏都不同。','心态调整','今天只和昨天的自己比。','多学懂一个知识点，就是进步。'],
+['泰勒展开，余项别忽略','展开点选对，计算就顺。','数学二 · 高数','今天练泰勒公式。','常用展开式，背熟能省很多时间。'],
+['长难句的修饰，一层层剥','介词短语、从句，逐个划掉。','英语二 · 长难句','今天剥一句长难句。','剩下主干，意思就出来了。'],
+['根轨迹的实轴段，奇偶数规则','从右往左数，规则记牢。','自动控制原理','今天复习根轨迹法则。','八条法则，默写一遍试试。'],
+['运动二十分钟，脑子更清醒','久坐之后，活动一下肩颈。','备考日常','今天起来走一走。','身体舒服，学习才持久。'],
+['二次型，配方法化标准形','惯性指数，正负个数数清。','数学二 · 线性代数','今天练二次型。','正定判定，顺序主子式走一遍。'],
+['完形的固定搭配，积累在本子上','见一次记一次。','英语二 · 完形','今天积累五个搭配。','搭配记牢，完形就稳。'],
+['奈奎斯特判据，穿越次数数清','包围点数，方向别看反。','自动控制原理','今天练奈氏判据。','开环极点个数，先确认。'],
+['今天的计划，做完就收工','不贪多，稳定输出最重要。','备考日常','今天按计划走完就好。','收工后的放松，也是奖励。'],
+['不定积分，凑微分是基本功','常见凑法，练到眼熟。','数学二 · 高数','今天练凑微分。','换元之后，记得换回来。'],
+['阅读的段落，首句常是主旨','抓首尾句，理解快一半。','英语二 · 阅读','今天读段落先看首句。','结构清楚，细节好定位。'],
+['超前校正，补相位裕度','最大超前角，频率对应好。','自动控制原理','今天想一想超前校正。','先算现有裕度，再定补偿量。'],
+['把书读薄，再把题做厚','框架在脑子里，细节填进去。','备考方法','今天先理框架再做题。','目录就是最好的思维导图。'],
+['极限的等价替换，条件别忘','加减慎用，乘除放心。','数学二 · 极限','今天练等价无穷小。','替换前先确认是乘除结构。'],
+['坚持到最后的人，运气不会差','你已经在路上了，继续走。','考研加油','今天继续稳稳地学。','录取通知书，在不远处等你。'],
+];
+const DAILY_COPY_SPRINT = [
+['自控期末，先保住基本分','前六章框架过一遍，心里有底。','期末冲刺 · 自动控制原理','今天主攻自控期末复习。','公式和判据，先默写再做题。'],
+['PID 这一章，期末常客','参数作用和整定思路要熟。','期末冲刺 · PID','今天把 PID 吃透。','例题步骤，自己完整写一遍。'],
+['真题式的练习，最接近考场','限时做，错题当场订正。','期末冲刺','今天限时练一套自控题。','时间分配提前练，考场不慌。'],
+['公式默写，是最快的查漏','写不出的，就是要补的。','期末冲刺','今天默写一遍核心公式。','传递函数、判据、指标，一个不落。'],
+['考前几天，回归课本例题','胡寿松的例题，就是出题的源头。','期末冲刺 · 胡寿松','今天重做课本例题。','做过的题再做一遍，看还卡不卡。'],
+['数学保持手感，英语不断线','冲刺自控时，其他科小步走。','期末冲刺','今天自控为主，数学英语保底。','极限题两道，单词一组，足够了。'],
+['错题本翻一遍，比新题有用','考前只看自己错过的。','期末冲刺','今天翻翻自控错题。','同类错法，考场别再犯。'],
+['考前睡好，比多学一小时重要','状态在线，发挥才稳定。','期末冲刺','今晚早点休息。','明天头脑清醒地进考场。'],
+];
+const DAILY_COPY_REST = [
+['今天休息，理直气壮','休息是为了走得更远。','休息日','今天好好放松。','散散步、睡个懒觉，都可以。'],
+['弦绷太紧会断，松一松','大脑也需要整理的时间。','休息日','今天不安排硬任务。','想翻翻书也行，不想就彻底放空。'],
+['休息日的记忆，悄悄在巩固','学过的东西，睡一觉更牢。','休息日','今天让大脑自己复习。','明天回来，状态会更好。'],
+['陪陪家人朋友，充充电','生活不只有考研。','休息日','今天把时间留给生活。','心情好了，学习效率更高。'],
+];
+const DAILY_COPY_DONE = [
+['今日目标达成，收工','说到做到的一天，值得肯定。','目标达成','今天学满了，很棒。','剩下的时间，安心休息。'],
+['六小时实打实，进度在涨','这样的日子攒多了，就是上岸。','目标达成','今天的努力已到账。','明天继续这个节奏。'],
+['完成计划的感觉，真好','自律不是苦行，是掌控感。','目标达成','今天你掌控了自己的时间。','好好奖励自己一下。'],
+['又向录取通知书近了一天','每一页，都算数。','目标达成','今天圆满收尾。','早点休息，明天见。'],
+];
+function dailyCopyIndex(dateStr, len) {
+  const d = dateObj(dateStr);
+  const dayNum = Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000);
+  return ((dayNum * 37 + 11) % len + len) % len; // 37 与池长互质，相邻天必不同、周期拉满
+}
+function dailyCopyFor(dateStr, opts) {
+  const o = opts || {};
+  let pool = DAILY_COPY;
+  if (o.goalDone) pool = DAILY_COPY_DONE;
+  else if (planIsRestDay(dateStr)) pool = DAILY_COPY_REST;
+  else if (planIsSprintDay(dateStr)) pool = DAILY_COPY_SPRINT;
+  const c = pool[dailyCopyIndex(dateStr, pool.length)];
+  return { quote: c[0], sub: c[1], eyebrow: c[2], title: c[3], text: c[4] };
+}
+function renderDailyCopy(goalDone) {
+  const c = dailyCopyFor(today(), { goalDone: !!goalDone });
+  const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  set('bannerQuote', c.quote); set('bannerSub', c.sub);
+  set('welcomeEyebrow', c.eyebrow); set('welcomeTitle', c.title); set('welcomeText', c.text);
+}
+
 function updateDateText() {
   document.getElementById('dateText').textContent = new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
 }
@@ -6046,6 +6160,7 @@ function renderHome() {
   document.getElementById('goalBar').style.width = p + '%';
   document.getElementById('goalPct').textContent = p + '%';
   document.getElementById('goalRemain').textContent = m >= goal ? '今日目标已达成！' : `还差 ${fmtMin(goal - m)} 达成目标`;
+  renderDailyCopy(m >= goal);
   const weekMins = sumSegs(segmentsInRange(dateMinus(today(), 6), today()));
   const streak = calcStreak();
   const todayPomos = pomodoroCountInRange(today(), today()); // 与统计页同一触及日口径（P1-7）
