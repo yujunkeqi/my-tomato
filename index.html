@@ -19,7 +19,7 @@
   --bg:#f5f5f7;
   --panel:#ffffff;
   --text:#1d1d1f;
-  --muted:#86868b;
+  --muted:#5f646e;
   --line:#e5e5ea;
   --accent:#e56b55;
   --soft:#fff0ec;
@@ -41,7 +41,7 @@ button,input,select,textarea{font:inherit}
 button{cursor:pointer;border:0;transition:opacity .15s,transform .1s,background .15s}
 button:active{transform:scale(.98)}
 button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,a:focus-visible,[tabindex]:focus-visible{
-  outline:3px solid color-mix(in srgb,var(--accent) 30%,transparent);
+  outline:3px solid var(--accent);
   outline-offset:2px;
 }
 .app{display:grid;grid-template-columns:226px 1fr;min-height:100vh;max-width:1500px;margin:auto}
@@ -69,7 +69,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .eyebrow{color:var(--muted);font-size:12px}
 .top h1{font-size:27px;margin:4px 0 0;letter-spacing:-.8px}
 .top-actions{display:flex;gap:8px;align-items:center}
-.pill{border:1px solid var(--line);background:var(--panel);padding:9px 13px;border-radius:12px;color:var(--text);font-size:13px}
+.pill{min-width:44px;border:1px solid var(--line);background:var(--panel);padding:9px 13px;border-radius:12px;color:var(--text);font-size:13px}
 .pill:hover{background:#f9f9fb}
 .avatar{width:36px;height:36px;border-radius:50%;display:grid;place-items:center;background:#e9edf5;color:#52617a;font-weight:600}
 .page{display:none;animation:fadeIn .2s ease}
@@ -93,15 +93,15 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .metric-icon{width:34px;height:34px;border-radius:11px;background:var(--soft);display:grid;place-items:center;color:var(--accent);font-size:16px}
 .card-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:14px;flex-wrap:wrap}
 .card-head h3{margin:0}
-.link{background:transparent;color:var(--accent);font-size:12px;padding:4px 6px;border-radius:6px;font-weight:500}
+.link{background:transparent;color:color-mix(in srgb,var(--accent) 72%,#16241c);font-size:12px;padding:4px 6px;border-radius:6px;font-weight:500}
 .link:hover{background:var(--soft)}
 .hero{display:grid;grid-template-columns:1.2fr .8fr;gap:16px;margin-bottom:16px}
 .welcome{background:linear-gradient(125deg,#fff 0%,var(--soft) 150%);position:relative;overflow:hidden}
 .welcome:after{content:"";position:absolute;width:170px;height:170px;border-radius:50%;background:var(--soft);right:-55px;top:-65px;opacity:.8;pointer-events:none}
 .welcome h2{font-size:23px;margin:8px 0}
 .welcome p{color:var(--muted);margin:0 0 18px}
-.primary{background:var(--accent);color:white;border-radius:12px;padding:10px 16px;font-weight:650;font-size:13px}
-.secondary{background:var(--soft);color:var(--accent);border-radius:11px;padding:9px 14px;font-weight:600;font-size:13px}
+.primary{background:var(--accent);color:var(--on-accent,#fff);border-radius:12px;padding:10px 16px;font-weight:650;font-size:13px}
+.secondary{background:var(--soft);color:color-mix(in srgb,var(--accent) 72%,#16241c);border-radius:11px;padding:9px 14px;font-weight:600;font-size:13px}
 .danger{background:#fff0ef;color:var(--red);border-radius:10px;padding:8px 12px;font-size:12px;font-weight:600}
 .progress{height:8px;background:#eff0f2;border-radius:20px;overflow:hidden}
 .progress span{display:block;height:100%;background:var(--accent);border-radius:20px;transition:width .3s ease}
@@ -114,31 +114,31 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .task-main{flex:1;min-width:0}
 .task-title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .task-meta{font-size:11px;color:var(--muted);margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.subj-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:6px;font-size:10px;font-weight:600;background:#f2f2f7;color:#444}
+.subj-pill{display:inline-flex;align-items:center;gap:4px;max-width:100%;min-width:0;overflow-wrap:anywhere;padding:2px 7px;border-radius:6px;font-size:10px;font-weight:600;background:#f2f2f7;color:#444}
 .subj-dot{width:7px;height:7px;border-radius:50%;display:inline-block;flex:none}
 .tag{font-size:10px;padding:4px 7px;border-radius:7px;background:#f1f2f5;color:#666;white-space:nowrap}
-.tag.overdue{background:#fff0ed;color:#d65d4d;font-weight:600}
+.tag.overdue{background:#fff0ed;color:#b23a2a;font-weight:600}
 /* 极简自动安排：今日计划与学习计划设置（44px 热区、iPhone 竖屏） */
 .plan-card{margin-top:16px}
 .plan-summary{font-size:12px;color:var(--muted)}
 .plan-overdue{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;border-radius:12px;padding:10px 12px;margin-bottom:12px;font-size:13px}
 .plan-group{margin-top:10px}
-.plan-group-head{display:flex;align-items:center;gap:7px;font-weight:650;font-size:13px;margin:8px 0 2px}
+.plan-group-head{display:flex;align-items:center;gap:7px;flex-wrap:wrap;overflow-wrap:anywhere;min-width:0;font-weight:650;font-size:13px;margin:8px 0 2px}
 .plan-row{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
 .plan-row:last-child{border-bottom:0}
 .plan-main{flex:1;min-width:150px}
 .plan-name{font-weight:600;overflow-wrap:anywhere}
 .plan-meta{font-size:11px;color:var(--muted);margin-top:3px;display:flex;gap:6px;flex-wrap:wrap;align-items:center}
-.plan-actions{display:flex;gap:6px;flex-wrap:wrap}
+.plan-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(64px,1fr));gap:6px;flex:1 1 220px;min-width:0}
 .plan-toolbar{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.plan-toolbar button{min-height:44px;flex:1}
 .plan-actions button,.plan-overdue button,.plan-form-actions button{min-height:44px}
 .plan-row.is-done .plan-name{text-decoration:line-through;color:var(--muted)}
 .plan-row.is-skipped{opacity:.62}
-.plan-status-done{background:#e8f8ee;color:#1b8a42;font-weight:650}
+.plan-status-done{background:#e8f8ee;color:#146c34;font-weight:650}
 .plan-status-skipped{background:#f1f2f5;color:#666}
 .tag.review{background:#eef2ff;color:#4f46e5;font-weight:650}
-.plan-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.plan-ratio-row{display:grid;grid-template-columns:minmax(92px,1fr) 1fr 1fr;gap:8px;align-items:end;margin-top:8px}
+.plan-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+.plan-ratio-row{display:grid;grid-template-columns:minmax(92px,1fr) minmax(0,1fr) minmax(0,1fr);gap:8px;align-items:end;margin-top:8px}
 .plan-ratio-row .field{margin:0}
 .plan-subject-name{font-weight:650;font-size:13px;padding-bottom:12px}
 .plan-check{display:flex;align-items:center;gap:10px;min-height:44px;font-size:13px;font-weight:600}
@@ -150,34 +150,34 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .plan-gen-summary{background:var(--bg);border-radius:12px;padding:12px;font-size:13px;line-height:1.7;margin-top:12px}
 .plan-gen-summary ul{margin:4px 0 0;padding-left:18px}
 .plan-overdue-actions{display:flex;gap:8px;flex-wrap:wrap}
-@media (max-width:640px){.plan-grid{grid-template-columns:1fr}.plan-ratio-row{grid-template-columns:minmax(76px,.8fr) 1fr 1fr}.plan-actions{width:100%}.plan-actions button{flex:1}}
+@media (max-width:640px){.plan-date-nav input[type=date]{flex:1 1 100%;order:3}.plan-grid{grid-template-columns:minmax(0,1fr)}.plan-ratio-row{grid-template-columns:minmax(76px,.8fr) minmax(0,1fr) minmax(0,1fr)}.plan-actions{width:100%}.plan-actions button{flex:1}}
 /* 计划日/周视图与未安排（第二批）：分段切换、日期导航、周格，44px 热区 */
 .plan-view-tabs{display:flex;gap:5px;background:#f2f3f5;border-radius:12px;padding:4px;margin-bottom:14px}
-.plan-view-tabs button{flex:1;background:transparent;padding:10px 8px;border-radius:9px;color:#777;font-size:13px;font-weight:550;min-height:44px}
+.plan-view-tabs button{flex:1;min-width:0;background:transparent;padding:10px 8px;border-radius:9px;color:#5f646e;font-size:13px;font-weight:550;min-height:44px}
 .plan-view-tabs button.active{background:var(--panel);color:var(--text);box-shadow:0 2px 8px rgba(0,0,0,.08);font-weight:650}
 .plan-date-nav{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .plan-date-nav button{min-height:44px;min-width:44px}
-.plan-date-nav input[type=date]{flex:1;min-width:140px;border:1px solid var(--line);border-radius:10px;padding:10px 11px;background:var(--panel);color:var(--text);min-height:44px}
+.plan-date-nav input[type=date]{flex:1 1 140px;min-width:0;max-width:100%;box-sizing:border-box;border:1px solid var(--line);border-radius:10px;padding:10px 11px;background:var(--panel);color:var(--text);min-height:44px}
 .plan-day-title{font-size:16px;font-weight:700;margin:12px 0 4px}
-.plan-stat-row{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:10px 0 4px}
+.plan-stat-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:10px 0 4px}
 .plan-stat{background:var(--bg);border-radius:12px;padding:10px 6px;text-align:center}
 .plan-stat b{display:block;font-size:15px}
 .plan-stat span{font-size:11px;color:var(--muted)}
-.plan-group-toggle{display:flex;align-items:center;gap:7px;width:100%;background:transparent;text-align:left;font-weight:650;font-size:13px;padding:10px 0 4px;min-height:44px;color:var(--text)}
+.plan-group-toggle{display:flex;align-items:center;gap:7px;flex-wrap:wrap;overflow-wrap:anywhere;width:100%;min-width:0;background:transparent;text-align:left;font-weight:650;font-size:13px;padding:10px 0 4px;min-height:44px;color:var(--text)}
 .plan-group-toggle .plan-summary{font-weight:500}
 .plan-group-toggle .task-caret{margin-left:auto}
 .plan-ended{margin-top:14px;border-top:1px solid var(--line);padding-top:8px}
 .plan-ended summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-weight:600;font-size:13px;color:var(--muted)}
-.plan-week-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;margin-top:12px}
-.plan-week-day{background:var(--bg);border:1px solid transparent;border-radius:12px;padding:10px 2px;text-align:center;min-height:88px;color:var(--text);display:grid;gap:3px;align-content:start}
+.plan-week-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;margin-top:12px}
+.plan-week-day{background:var(--bg);border:1px solid transparent;border-radius:12px;padding:10px 2px;min-width:0;text-align:center;min-height:88px;color:var(--text);display:grid;gap:3px;align-content:start}
 .plan-week-day .wd{font-size:11px;color:var(--muted)}
 .plan-week-day .dn{font-size:16px;font-weight:700}
-.plan-week-day .wm{font-size:10px;color:var(--muted);line-height:1.5}
+.plan-week-day .wm{font-size:10px;color:var(--muted);line-height:1.5;overflow-wrap:anywhere}
 .plan-week-day.is-today{border-color:var(--accent)}
 .plan-week-day.is-selected{background:var(--soft);border-color:var(--accent)}
 .plan-conflict{background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;border-radius:12px;padding:10px 12px;margin-top:12px;font-size:13px}
 .plan-conflict ul{margin:6px 0 0;padding-left:18px}
-@media (max-width:640px){.plan-stat-row{grid-template-columns:repeat(2,1fr)}.plan-week-grid{gap:4px}.plan-week-day{min-height:80px;padding:8px 1px}.plan-week-day .wm{font-size:9px}}
+@media (max-width:640px){.plan-stat-row{grid-template-columns:repeat(2,minmax(0,1fr))}.plan-week-grid{gap:4px}.plan-week-day{min-height:80px;padding:8px 1px}.plan-week-day .wm{font-size:9px}}
 .timer-wrap{text-align:center;padding:24px 10px}
 .timer-ring{width:236px;height:236px;border-radius:50%;margin:14px auto 20px;display:grid;place-items:center;background:conic-gradient(var(--accent) var(--pct,0%),#f0f0f2 0);position:relative}
 .timer-ring.is-break{background:conic-gradient(var(--green) var(--pct,0%),#eef6f0 0)}
@@ -185,54 +185,58 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .timer-inner{z-index:1;padding:0 12px}
 .time{font-size:44px;font-weight:650;letter-spacing:-1.5px;font-variant-numeric:tabular-nums}
 .timer-label{font-size:12px;color:var(--muted);margin-top:5px}
-.timer-subj-badge{display:inline-flex;align-items:center;gap:5px;margin-top:8px;padding:3px 10px;border-radius:99px;font-size:11px;font-weight:600;background:var(--bg);color:var(--text)}
+.timer-subj-badge{display:inline-flex;align-items:center;gap:5px;max-width:100%;min-width:0;overflow-wrap:anywhere;margin-top:8px;padding:3px 10px;border-radius:99px;font-size:11px;font-weight:600;background:var(--bg);color:var(--text)}
 .pomo-dots{display:flex;justify-content:center;gap:7px;margin-top:10px}
 .pomo-dot{width:10px;height:10px;border-radius:50%;background:#e5e5ea;transition:background .2s}
 .pomo-dot.done{background:var(--accent)}
 .mode-tabs{display:flex;justify-content:center;gap:5px;background:#f2f3f5;border-radius:12px;padding:4px;width:max-content;margin:auto}
-.mode-tabs button{background:transparent;padding:8px 14px;border-radius:9px;color:#777;font-size:12px;font-weight:500}
+.mode-tabs button{background:transparent;padding:8px 14px;border-radius:9px;color:#5f646e;font-size:12px;font-weight:500}
 .mode-tabs button.active{background:white;color:var(--text);box-shadow:0 2px 8px rgba(0,0,0,.06);font-weight:600}
 .timer-controls{display:flex;justify-content:center;gap:9px;flex-wrap:wrap}
 .timer-controls button{min-width:92px}
-.field{display:grid;gap:6px;margin:10px 0}
+@media(max-width:480px){.timer-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}.timer-controls button{min-width:0}}
+.field{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;margin:10px 0;min-width:0}
 .field label{font-size:12px;color:var(--muted);font-weight:500}
-.field input,.field select,.field textarea{width:100%;border:1px solid var(--line);border-radius:10px;padding:10px 11px;background:var(--panel);color:var(--text);min-height:40px}
+.field input,.field select,.field textarea{width:100%;max-width:100%;min-width:0;box-sizing:border-box;border:1px solid var(--line);border-radius:10px;padding:10px 11px;background:var(--panel);color:var(--text);min-height:44px}
+/* iOS Safari date/time 固有最小宽度会撑开 grid 列：块级 + min-width:0 锁进容器，原生选择器保留 */
+input[type="date"],input[type="time"]{display:block;width:100%;max-width:100%;min-width:0;box-sizing:border-box}
+input,select,textarea{max-width:100%;box-sizing:border-box}
 .inline-add{display:flex;gap:8px;align-items:center}
-.inline-add select,.inline-add input{flex:1;min-width:0}
-.stepper{display:grid;grid-template-columns:42px minmax(0,1fr) 42px;gap:6px;align-items:center}
-.stepper button{height:42px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--accent);font-size:22px;font-weight:600;touch-action:manipulation}
-.stepper input{height:42px;min-width:0;text-align:center;font-size:17px;font-weight:600;appearance:none;-webkit-appearance:none;touch-action:manipulation}
+.inline-add select,.inline-add input{flex:1 1 0;min-width:0;max-width:100%}
+.stepper{display:grid;grid-template-columns:44px minmax(0,1fr) 44px;gap:6px;align-items:center}
+.stepper button{height:44px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--accent);font-size:22px;font-weight:600;touch-action:manipulation}
+.stepper input{height:44px;min-width:0;text-align:center;font-size:17px;font-weight:600;appearance:none;-webkit-appearance:none;touch-action:manipulation}
 .stepper.compact{max-width:240px}
 .quick-times{display:flex;gap:5px;margin-top:5px;flex-wrap:wrap}
 .quick-times button{flex:1;min-width:30px;padding:6px 4px;border-radius:8px;background:var(--bg);color:var(--muted);font-size:11px;touch-action:manipulation}
 .quick-times button:active,.stepper button:active{background:var(--soft);color:var(--accent)}
-.form-row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.form-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
 .bar-chart{height:190px;width:100%;display:block}
-.heatmap{display:grid;grid-template-columns:repeat(13,1fr);gap:4px}
+.heatmap{display:grid;grid-template-columns:repeat(13,minmax(0,1fr));gap:4px}
 .heat{aspect-ratio:1;border-radius:4px;background:#eff0f2}
 .heat[data-v="1"]{background:#f5c5b9}
 .heat[data-v="2"]{background:#ed9d8b}
 .heat[data-v="3"]{background:#e77b66}
 .heat[data-v="4"]{background:#c94f3c}
 .heat-labels{display:flex;justify-content:space-between;color:var(--muted);font-size:10px;margin-top:8px}
-.calendar{display:grid;grid-template-columns:repeat(7,1fr);gap:5px}
-.day{min-height:60px;border-radius:10px;background:#f7f7f8;padding:7px;font-size:11px;display:flex;flex-direction:column;align-items:flex-start;justify-content:space-between;color:var(--text)}
+.calendar{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px}
+.day{min-height:60px;min-width:0;border-radius:10px;background:#f7f7f8;padding:7px 2px;font-size:11px;display:flex;flex-direction:column;align-items:flex-start;justify-content:space-between;color:var(--text)}
 .day.today{outline:2px solid var(--accent);background:var(--soft)}
-.day .mins{display:block;color:var(--accent);font-size:10px;font-weight:600;margin-top:4px}
+.day .mins{display:block;color:var(--accent);font-size:10px;font-weight:600;margin-top:4px;overflow-wrap:anywhere}
 .day-head{text-align:center;color:var(--muted);font-size:10px;padding:5px}
 .toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.toolbar select,.toolbar input{border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:var(--panel);color:var(--text);font-size:13px}
+.toolbar select,.toolbar input{min-height:44px;border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:var(--panel);color:var(--text);font-size:13px;min-width:0;max-width:100%;box-sizing:border-box}
 .small{font-size:11px}
 .empty{text-align:center;color:var(--muted);padding:28px 16px;font-size:13px}
 .settings-row{display:flex;justify-content:space-between;align-items:center;padding:14px 0;border-bottom:1px solid var(--line);gap:12px;flex-wrap:wrap}
 .settings-row:last-child{border-bottom:0}
 .color-dot{width:26px;height:26px;border-radius:50%;border:2px solid white;box-shadow:0 0 0 1px #ddd}
-.toast{position:fixed;bottom:26px;left:50%;transform:translateX(-50%);background:#1d1d1f;color:white;padding:11px 18px;border-radius:12px;z-index:99;box-shadow:0 10px 30px rgba(0,0,0,.18);display:none;font-size:13px;max-width:90vw;text-align:center}
+.toast{position:fixed;bottom:26px;pointer-events:none;overflow-wrap:anywhere;left:50%;transform:translateX(-50%);background:#1d1d1f;color:white;padding:11px 18px;border-radius:12px;z-index:99;box-shadow:0 10px 30px rgba(0,0,0,.18);display:none;font-size:13px;max-width:90vw;text-align:center}
 .mobile-nav{display:none}
 
 /* ===== P0-4：数据损坏保护条 ===== */
 .data-rescue-banner{
-  position:sticky;top:0;z-index:120;
+  position:sticky;top:0;z-index:70;
   display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
   padding:10px clamp(12px,3vw,24px);
   background:#fff4e5;border-bottom:1px solid #f0c48a;color:#7a4a12;
@@ -305,7 +309,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 }
 .stats-day-meta{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
 .stats-day-meta h4{margin:0;font-size:14px;font-weight:600;color:rgba(255,255,255,.92)}
-.day-nav-btns{display:flex;gap:6px}
+.day-nav-btns{display:flex;gap:12px}
 .glass-icon-btn{
   width:32px;height:32px;border-radius:50%;
   background:rgba(255,255,255,.14);
@@ -386,6 +390,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
   border-radius:8px;
   padding:5px 8px;
   font-size:12px;
+  width:auto;min-width:0;max-width:100%;box-sizing:border-box;flex:0 1 auto;
 }
 .pie-wrap{
   display:flex;
@@ -515,14 +520,14 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 @media(max-width:850px){
   .app{grid-template-columns:1fr}
   .sidebar{display:none}
-  .main{padding:18px 14px 90px}
+  .main{padding:18px max(14px,env(safe-area-inset-right)) calc(76px + env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left))}
   .stats4{grid-template-columns:repeat(2,minmax(0,1fr))}
   .hero,.cols2{grid-template-columns:1fr}
   .mobile-nav{
     display:flex;position:fixed;bottom:0;left:0;right:0;
     background:rgba(255,255,255,.94);backdrop-filter:blur(18px);
     border-top:1px solid var(--line);justify-content:space-around;
-    padding:8px 4px calc(8px + env(safe-area-inset-bottom));z-index:50;
+    padding:8px max(4px,env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) max(4px,env(safe-area-inset-left));z-index:50;
   }
   .mobile-nav button{background:transparent;color:var(--muted);font-size:10px;display:grid;gap:3px;justify-items:center;padding:4px;min-width:0;flex:1}
   .mobile-nav button.active{color:var(--accent)}
@@ -550,14 +555,18 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 }
 
 /* ===== V1.2.4 备考氛围主题 ===== */
-:root[data-theme="library"]{--bg:#F5F1E8;--panel:#FFFCF5;--text:#343A36;--muted:#7C8179;--line:#DEDCCF;--shadow:0 8px 26px rgba(65,72,57,.08);--green:#66866D;--red:#B95E50}
+:root[data-theme="library"]{--bg:#F5F1E8;--panel:#FFFCF5;--text:#343A36;--muted:#5f6a60;--line:#DEDCCF;--shadow:0 8px 26px rgba(65,72,57,.08);--green:#66866D;--red:#B95E50}
 :root[data-theme="night"]{--bg:#17231F;--panel:#263A32;--text:#F0EEE5;--muted:#B2BBAF;--line:#40564B;--shadow:0 10px 28px rgba(0,0,0,.22);--green:#8EB69A;--red:#E58B7B}
-:root[data-theme="campus"]{--bg:#EEF3EC;--panel:#FFFFFF;--text:#344139;--muted:#78857B;--line:#DCE6DA;--shadow:0 8px 26px rgba(66,94,72,.07);--green:#6D927C;--red:#C96E5C}
+:root[data-theme="campus"]{--bg:#EEF3EC;--panel:#FFFFFF;--text:#344139;--muted:#5c6d60;--line:#DCE6DA;--shadow:0 8px 26px rgba(66,94,72,.07);--green:#6D927C;--red:#C96E5C}
 :root[data-theme="library"] .sidebar{background:rgba(255,252,245,.82)}
 :root[data-theme="campus"] .sidebar{background:rgba(255,255,255,.82)}
 :root[data-theme="night"] .sidebar{background:rgba(25,39,33,.92)}
 :root[data-theme="night"] .nav button{color:#C0C9C0}
 :root[data-theme="night"] .nav button.active{background:#354B40;color:#E6C783}
+:root[data-theme="night"] .secondary,:root[data-theme="night"] .link{color:var(--accent)}
+:root[data-theme="night"] .plan-view-tabs,:root[data-theme="night"] .mode-tabs{background:#1E3029}
+:root[data-theme="night"] .plan-view-tabs button,:root[data-theme="night"] .mode-tabs button{color:#B2BBAF}
+:root[data-theme="night"] .plan-view-tabs button.active,:root[data-theme="night"] .mode-tabs button.active{background:#354B40;color:#F0EEE5}
 :root[data-theme="night"] .welcome{background:linear-gradient(125deg,#2D4439 0%,#314B3E 100%)}
 :root[data-theme="night"] .welcome:after{background:#3B5648}
 :root[data-theme="night"] .pill,:root[data-theme="night"] .field input,:root[data-theme="night"] .field select,:root[data-theme="night"] .field textarea,:root[data-theme="night"] .toolbar select,:root[data-theme="night"] .toolbar input{background:#1E3029;color:var(--text);border-color:var(--line)}
@@ -605,26 +614,26 @@ body{background:var(--bg)}
 /* 首页每日励志横幅：玻璃拟态，与下方卡片一致，透出全局背景图 */
 .motivation-banner{
   position:relative;overflow:hidden;border-radius:var(--radius);
-  background-color:rgba(255,252,245,.58);
-  -webkit-backdrop-filter:blur(18px) saturate(1.25);
-  backdrop-filter:blur(18px) saturate(1.25);
+  background-color:rgba(255,252,245,.32);
+  -webkit-backdrop-filter:blur(10px) saturate(1.15);
+  backdrop-filter:blur(10px) saturate(1.15);
   border:1px solid rgba(255,255,255,.65);
   min-height:118px;
   display:flex;align-items:flex-end;margin-bottom:16px;box-shadow:var(--shadow);
   width:100%;max-width:100%;box-sizing:border-box;
 }
 .motivation-banner .banner-text{max-width:100%;box-sizing:border-box;overflow-wrap:anywhere;word-break:break-word}
-.motivation-banner:before{content:"";position:absolute;inset:0;background:linear-gradient(150deg,rgba(255,255,255,.28) 0%,rgba(255,255,255,0) 55%);pointer-events:none}
+.motivation-banner:before{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(255,255,255,.08) 0%,rgba(255,252,245,0) 38%,rgba(255,252,245,.58) 100%);pointer-events:none}
 .motivation-banner .banner-text{position:relative;z-index:1;padding:18px 20px}
-.motivation-banner .banner-quote{color:#26332b;font-size:17px;font-weight:750;letter-spacing:.2px}
-.motivation-banner .banner-sub{color:rgba(38,51,43,.82);font-size:13px;margin-top:5px;font-weight:550}
+.motivation-banner .banner-quote{color:#26332b;font-size:17px;font-weight:800;letter-spacing:.2px;text-shadow:0 1px 8px rgba(255,252,245,.55)}
+.motivation-banner .banner-sub{color:rgba(38,51,43,.88);font-size:13px;margin-top:5px;font-weight:600;text-shadow:0 1px 8px rgba(255,252,245,.55)}
 :root[data-theme="night"] .motivation-banner{
-  background-color:rgba(28,42,36,.55);
+  background-color:rgba(28,42,36,.38);
   border-color:rgba(255,255,255,.20);
 }
-:root[data-theme="night"] .motivation-banner:before{background:linear-gradient(150deg,rgba(255,255,255,.10) 0%,rgba(255,255,255,0) 55%)}
-:root[data-theme="night"] .motivation-banner .banner-quote{color:#F0EEE5}
-:root[data-theme="night"] .motivation-banner .banner-sub{color:rgba(240,238,229,.84)}
+:root[data-theme="night"] .motivation-banner:before{background:linear-gradient(180deg,rgba(255,255,255,.05) 0%,rgba(18,28,24,0) 38%,rgba(18,28,24,.58) 100%)}
+:root[data-theme="night"] .motivation-banner .banner-quote{color:#F0EEE5;text-shadow:0 1px 8px rgba(0,0,0,.45)}
+:root[data-theme="night"] .motivation-banner .banner-sub{color:rgba(240,238,229,.90);text-shadow:0 1px 8px rgba(0,0,0,.45)}
 
 /* 设置页背景选项卡片 */
 .bg-choices{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;margin-top:12px}
@@ -684,7 +693,7 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 .task-title-btn{
   display:flex;align-items:center;gap:6px;width:100%;min-width:0;
   background:transparent;color:inherit;font:inherit;text-align:left;
-  padding:0;border-radius:6px;
+  padding:10px 0;border-radius:6px;min-height:44px;
 }
 .task-title-btn .task-title{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .task-caret{
@@ -712,7 +721,7 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 .task.expanded{align-items:flex-start}
 .task.expanded .check{margin-top:1px}
 /* 任务行操作区 */
-.task-item-actions{display:flex;justify-content:flex-end;align-items:center;gap:2px;flex-wrap:wrap;margin:-6px 0 6px}
+.task-item-actions{display:flex;justify-content:flex-end;align-items:center;gap:2px;flex-wrap:wrap;margin:0 0 6px}
 .link[disabled]{opacity:.42;cursor:not-allowed;pointer-events:none}
 /* 番茄钟「本轮任务」只读区（不可点击、不可重新选择） */
 .round-task{
@@ -745,7 +754,7 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
   .inline-add input,.inline-add select,
   .modal-box input,.modal-box select,.modal-box textarea{font-size:16px}
   .field textarea,.task-field textarea{min-height:110px}
-  .modal-backdrop{padding:max(12px,env(safe-area-inset-top)) 12px calc(20px + env(safe-area-inset-bottom))}
+  .modal-backdrop{padding:max(12px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) calc(20px + env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left))}
   .modal-box{max-height:calc(100vh - 60px);max-height:calc(100dvh - 60px);-webkit-overflow-scrolling:touch}
   .task-content{font-size:13px}
 }
@@ -763,7 +772,7 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 .check:after{content:"";position:absolute;inset:-12px}
 .color-dot:after{content:"";position:absolute;inset:-9px}
 .glass-icon-btn:after{content:"";position:absolute;inset:-6px}
-.link{min-height:44px;display:inline-flex;align-items:center;padding:10px 8px}
+.link{min-height:44px;min-width:44px;justify-content:center;display:inline-flex;align-items:center;padding:10px 8px}
 .mode-tabs button,.glass-seg button,.range-seg button{min-height:44px}
 .quick-times button{min-height:44px}
 .stepper button{min-height:44px}
@@ -784,6 +793,9 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
   .day .mins{font-size:9px}
   .heatmap{gap:3px}
 }
+.tl-subj,.record-title>span,.tl-body>span,.subj-mgr-name,#schTaskName,.plan-conflict li{overflow-wrap:anywhere;min-width:0}
+#timerSubjText{min-width:0;overflow-wrap:anywhere}
+.modal-box{overscroll-behavior:contain}
 @media (prefers-reduced-motion: reduce){
   *,*:before,*:after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
 }
@@ -1208,8 +1220,8 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
   <div class="card">
     <div class="card-head"><h3>统一科目库管理</h3><span class="small muted">任务清单与专注计时共用</span></div>
     <div class="inline-add" style="flex-wrap:wrap">
-      <input id="newSubjectName" aria-label="新科目名称" placeholder="输入新科目名称，例如：数据结构" maxlength="24" style="min-width:180px">
-      <input id="newSubjectColor" type="color" aria-label="新科目颜色" value="#4b83d1" style="width:44px;height:40px;padding:2px;border:1px solid var(--line);border-radius:10px;background:#fff">
+      <input id="newSubjectName" aria-label="新科目名称" placeholder="输入新科目名称，例如：数据结构" maxlength="24" style="flex:1 1 180px;min-width:0;min-height:44px;padding:10px 11px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--text)">
+      <input id="newSubjectColor" type="color" aria-label="新科目颜色" value="#4b83d1" style="width:44px;height:44px;flex:none;padding:2px;border:1px solid var(--line);border-radius:10px;background:#fff">
       <button class="primary" id="addSubjectBtn">＋ 新增科目</button>
     </div>
     <p class="muted small" style="margin:8px 0 0">停用或归档科目不会删除历史专注记录。已归档科目不再出现在普通科目选择列表中，但历史统计与颜色完整保留。</p>
@@ -1291,7 +1303,7 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
     </div>
     <div class="settings-row">
       <div><b>主题颜色</b><div class="muted small">更改按钮与全局强调色</div></div>
-      <div class="toolbar" id="themeChoices">
+      <div class="toolbar" id="themeChoices" style="gap:18px">
         <button class="color-dot" data-color="#e56b55" style="background:#e56b55" aria-label="珊瑚红" aria-pressed="false"></button>
         <button class="color-dot" data-color="#4b83d1" style="background:#4b83d1" aria-label="蓝色" aria-pressed="false"></button>
         <button class="color-dot" data-color="#48a879" style="background:#48a879" aria-label="绿色" aria-pressed="false"></button>
@@ -3994,7 +4006,7 @@ function validateScheduleRecord(s, st, W) {
   }
 
   /* ---- 状态 × closedBy / cancelReason / staleAutoDone ---- */
-  if (!['', 'user', 'taskDone'].includes(s.closedBy)) e.push('closedBy 只能是 ""/user/taskDone');
+  if (!['', 'user', 'taskDone', 'carryOver'].includes(s.closedBy)) e.push('closedBy 只能是 ""/user/taskDone/carryOver');
   if (typeof s.cancelReason !== 'string') e.push('cancelReason 不是字符串');
   if (statusOk) {
     if (s.status === 'skipped' || s.status === 'canceled') {
@@ -4032,7 +4044,7 @@ function validateScheduleInput(d) {
   return errs;
 }
 
-/* 时间冲突：按绝对时间比较（跨午夜也不会误判），只看未取消的固定计划 */
+/* 时间冲突：按绝对时间比较（跨午夜也不会误判），只看待执行的固定计划（历史已完成/跳过不挡新安排） */
 function findConflicts(candidate) {
   if (!candidate || candidate.mode !== 'fixed') return [];
   const cStart = scheduleStartMs(candidate), cEnd = scheduleEndMs(candidate);
@@ -4040,7 +4052,7 @@ function findConflicts(candidate) {
   const out = [];
   state.schedules.forEach(s => {
     if (s.id === candidate.id) return;
-    if (s.mode !== 'fixed' || s.status === 'canceled' || s.orphaned) return;
+    if (s.mode !== 'fixed' || s.status !== 'planned' || s.orphaned) return;
     const sStart = scheduleStartMs(s), sEnd = scheduleEndMs(s);
     if (!Number.isFinite(sStart) || !Number.isFinite(sEnd)) return;
     const overlap = Math.min(cEnd, sEnd) - Math.max(cStart, sStart);
@@ -4147,7 +4159,7 @@ function updateSchedule(id, patch, opts) {
   }
   const errs = validateScheduleInput(cand);
   if (errs.length) return { ok: false, error: errs[0], errors: errs };
-  if (cand.mode === 'fixed' && cand.date !== s.date && countTaskDaySchedules(s.taskId, cand.date) >= SCHEDULE_LIMITS.perTaskDay) {
+  if (cand.date !== s.date && countTaskDaySchedules(s.taskId, cand.date) >= SCHEDULE_LIMITS.perTaskDay) {
     return { ok: false, error: `同一任务同一天的计划时段已达上限（${SCHEDULE_LIMITS.perTaskDay}）` };
   }
   const conflicts = findConflicts(cand);
@@ -4296,8 +4308,27 @@ function appliedSessionsFor(scheduleId) {
   });
   return arr;
 }
+let _progressCache = null;
 function scheduleProgress(scheduleId) {
-  return appliedSessionsFor(scheduleId).reduce((a, r) => a + Math.round(Number(r.minutes) || 0), 0);
+  if (!scheduleId) return 0;
+  // 按 scheduleId 建索引缓存：指纹含条数与各条 id/minutes/scheduleId 校验和，
+  // 记录增删改都会改变指纹，避免每行全量扫描 sessions（上限数据量渲染性能）。
+  let fp = state.sessions.length;
+  for (const r of state.sessions) {
+    fp = (fp * 31 + (Number(r.minutes) || 0)) >>> 0;
+    const k = String(r.scheduleId || '') + '|' + String(r.id || '');
+    for (let i = 0; i < k.length; i++) fp = (fp * 33 + k.charCodeAt(i)) >>> 0;
+  }
+  if (!_progressCache || _progressCache.fp !== fp) {
+    const map = new Map(); const seen = new Set();
+    state.sessions.forEach(r => {
+      if (!r.scheduleId || !r.id || seen.has(r.id) || !(Number(r.minutes) > 0)) return;
+      seen.add(r.id);
+      map.set(r.scheduleId, (map.get(r.scheduleId) || 0) + Math.round(Number(r.minutes) || 0));
+    });
+    _progressCache = { fp, map };
+  }
+  return _progressCache.map.get(scheduleId) || 0;
 }
 /* 删除/编辑专注记录后的统一重算入口：
    - 旧计划、新计划各重算一次，同一 id 只同步一次；空串/不存在的计划安全跳过
@@ -4493,7 +4524,11 @@ function hasFuturePlan(taskId) {
   return state.schedules.some(s => s.taskId === taskId && s.status === 'planned' && !s.orphaned && !scheduleIsDue(s));
 }
 function unplannedTasks() {
-  return state.tasks.filter(t => !t.done && !t.archived && !hasFuturePlan(t.id));
+  const plannedTaskIds = new Set();
+  state.schedules.forEach(sc => {
+    if (sc.status === 'planned' && !sc.orphaned && !scheduleIsDue(sc)) plannedTaskIds.add(sc.taskId);
+  });
+  return state.tasks.filter(t => !t.done && !t.archived && !plannedTaskIds.has(t.id));
 }
 
 /* ========== 极简自动安排：生成 / 今日计划 / 逾期顺延 ==========
@@ -4558,6 +4593,10 @@ function reviewBadgeHTML(sc) {
   const info = reviewInfoOf(sc);
   return info ? `<span class="tag review">复习·第${info.round}轮</span>` : '';
 }
+function staleBadgeHTML(sc) {
+  return sc && sc.staleAutoDone
+    ? '<span class="tag overdue" title="触发自动完成的专注记录已变化，累计进度不足；可撤销完成重新执行，或保留完成">自动完成依据已变化</span>' : '';
+}
 function reviewToastText(review) {
   if (!review || !review.created || !review.schedule) return '';
   const sc = review.schedule;
@@ -4595,10 +4634,10 @@ function scheduleReviewAfterDone(sc) {
     return { created: false, skipped: true, reason: 'finalRound', round: currentRound };
   }
   const nextRound = currentRound + 1;
-  // 幂等：同任务同轮次已有未取消复习（待执行/已完成/已跳过）不重复生成。
-  // 阶段任务每天完成也只保留一条复习链，不会逐日爆炸。
+  // 幂等：同任务同轮次已有待执行/已完成复习不重复生成；已跳过视为放弃该次，
+  // 下次完成可重新生成（与取消语义一致），阶段任务每天完成也不会逐日爆炸。
   const existing = state.schedules.find(x => x.taskId === sc.taskId
-    && x.status !== 'canceled'
+    && (x.status === 'planned' || x.status === 'done')
     && (reviewInfoOf(x) || {}).round === nextRound);
   if (existing) {
     return { created: false, skipped: true, reason: 'exists', round: nextRound, schedule: existing };
@@ -4745,8 +4784,7 @@ function ensurePlanSubject(def) {
 }
 function ensurePlanTask(def, taskName, minutes, subject) {
   const existing = state.tasks.find(t => t.name === taskName && !t.done && !t.archived
-    && (!t.subjectId || t.subjectId === subject.id))
-    || state.tasks.find(t => t.name === taskName && !t.done && !t.archived);
+    && (!t.subjectId || t.subjectId === subject.id));
   if (existing) {
     if (!existing.subjectId) { existing.subjectId = subject.id; existing.subject = subject.name; }
     return { task: existing, created: false };
@@ -4774,7 +4812,7 @@ function generateAutoPlan(days, startDate, opts) {
   const adaptive = o.adaptive !== undefined ? !!o.adaptive : !!plan.adaptive;
   const adjustments = adaptive ? planAdaptiveAdjustments(today()) : null;
   const factors = adjustments && adjustments.hasData ? adjustments.factors : null;
-  const out = { ok: true, created: 0, skipped: 0, createdTasks: 0, createdSubjects: 0, errors: [],
+  const out = { ok: true, created: 0, skipped: 0, createdTasks: 0, createdSubjects: 0, reactivatedSubjects: [], errors: [],
     startDate: dates[0] || start, endDate: dates[dates.length - 1] || start, dates,
     restDays: [...planRestDaySet(o.restDays !== undefined ? o.restDays : plan.restDays)],
     adjustments };
@@ -4783,6 +4821,7 @@ function generateAutoPlan(days, startDate, opts) {
       if (!item.minutes) return; // 配比 0（如政治未启用）不生成
       const subjRes = ensurePlanSubject(item.def);
       if (subjRes.created) out.createdSubjects += 1;
+      if (subjRes.reactivated && !out.reactivatedSubjects.includes(item.def.subjectName)) out.reactivatedSubjects.push(item.def.subjectName);
       const taskRes = ensurePlanTask(item.def, item.taskName, item.minutes, subjRes.subject);
       if (taskRes.created) out.createdTasks += 1;
       // 复习计划与新学计划并存：复习不占自动生成的幂等名额
@@ -4837,7 +4876,7 @@ function carryOverPartial() {
   const td = today();
   const out = { ok: true, carried: 0, merged: 0, created: 0, remainingMinutes: 0, errors: [] };
   overduePlanGroups().partial.forEach(({ schedule: old, progress, remaining }) => {
-    const target = state.schedules.find(sc => sc.taskId === old.taskId && sc.date === td
+    const target = isReviewSchedule(old) ? null : state.schedules.find(sc => sc.taskId === old.taskId && sc.date === td
       && sc.status === 'planned' && !sc.orphaned && !isReviewSchedule(sc));
     let placed = false;
     if (target && target.plannedMinutes + remaining <= 1440) {
@@ -4853,9 +4892,11 @@ function carryOverPartial() {
       }
     }
     if (!placed) {
+      const rv = reviewInfoOf(old);
       const r = createSchedule({ taskId: old.taskId, date: td, mode: 'flexible',
         plannedMinutes: remaining,
-        note: `结转剩余（原计划 ${old.date}，已专注 ${progress}/${old.plannedMinutes}）` });
+        note: rv ? `复习·第${rv.round}轮（源计划 ${old.id}，基数 ${rv.baseMinutes || old.plannedMinutes} 分钟）`
+          : `结转剩余（原计划 ${old.date}，已专注 ${progress}/${old.plannedMinutes}）` });
       if (!r.ok) { out.errors.push(`${old.taskName || old.taskId}：${r.error}`); return; }
       out.created += 1; placed = true;
     }
@@ -4877,11 +4918,15 @@ function carryOverOverdue() {
   const td = today();
   const out = { ok: true, carried: 0, closedOld: 0, skipped: 0, errors: [] };
   overduePlanGroups().unstarted.forEach(old => {
+    const rv = reviewInfoOf(old);
     const existsToday = state.schedules.some(sc => sc.taskId === old.taskId
-      && sc.date === td && sc.status !== 'canceled' && !isReviewSchedule(sc));
+      && sc.date === td && sc.status !== 'canceled'
+      && (rv ? (reviewInfoOf(sc) || {}).round === rv.round : !isReviewSchedule(sc)));
     if (!existsToday) {
       const r = createSchedule({ taskId: old.taskId, date: td, mode: 'flexible',
-        plannedMinutes: old.plannedMinutes, note: '逾期顺延（原计划 ' + old.date + '）' });
+        plannedMinutes: old.plannedMinutes,
+        note: rv ? `复习·第${rv.round}轮（源计划 ${old.id}，基数 ${rv.baseMinutes || old.plannedMinutes} 分钟）`
+          : '逾期顺延（原计划 ' + old.date + '）' });
       if (!r.ok) { out.errors.push(`${old.taskName || old.taskId}：${r.error}`); return; }
       out.carried += 1;
     } else {
@@ -4974,6 +5019,9 @@ function groupSchedulesBySubject(list) {
    固定冲突返回 needsConfirm + conflicts，由 UI 弹窗确认后 allowConflict 重试。 */
 function manualArrangeTask(taskId, input, opts) {
   const o = opts || {};
+  if (input && isValidDateStr(input.date) && input.date < today() && o.allowPast !== true) {
+    return { ok: false, error: '不能把计划安排到过去的日期，请选今天或以后' };
+  }
   return createSchedule({
     taskId, date: input && input.date, mode: input && input.mode,
     startTime: input && input.startTime, endTime: input && input.endTime,
@@ -4989,6 +5037,9 @@ function rescheduleSchedule(id, input, opts) {
   const old = findSchedule(id);
   if (!old) return { ok: false, error: '计划不存在' };
   if (old.status !== 'planned') return { ok: false, error: '只有“待执行”的计划可以改期' };
+  if (input && isValidDateStr(input.date) && input.date < today() && o.allowPast !== true) {
+    return { ok: false, error: '不能把计划改期到过去的日期，请选今天或以后' };
+  }
   const patch = {
     date: input && input.date, mode: input && input.mode,
     startTime: input && input.startTime, endTime: input && input.endTime,
@@ -5001,8 +5052,10 @@ function rescheduleSchedule(id, input, opts) {
   const dup = state.schedules.some(sc => sc.id !== old.id && sc.taskId === old.taskId
     && sc.date === patch.date && sc.status !== 'canceled');
   if (dup) return { ok: false, error: '目标日期已有该任务的计划，请换一天或先处理那条计划' };
+  const rvOld = reviewInfoOf(old);
   const created = createSchedule({ taskId: old.taskId, ...patch,
-    note: '逾期改期（原计划 ' + old.date + '）' }, { allowConflict: o.allowConflict === true });
+    note: rvOld ? `复习·第${rvOld.round}轮（源计划 ${old.id}，基数 ${rvOld.baseMinutes || old.plannedMinutes} 分钟）`
+      : '逾期改期（原计划 ' + old.date + '）' }, { allowConflict: o.allowConflict === true });
   if (!created.ok) return created;
   const closed = transitionSchedule(old.id, 'skip');
   if (!closed.ok) {
@@ -5075,15 +5128,26 @@ function shiftPreview(fromDate) {
       }
     });
   });
+  const restLanding = movable.filter(sc => planIsRestDay(addDaysToDateStr(sc.date, 1))).length;
   const dates = movable.map(sc => sc.date).sort();
-  return { from, movable, skipped, conflicts, duplicates,
+  return { from, movable, skipped, conflicts, duplicates, restLanding,
     count: movable.length,
     minDate: dates.length ? dates[0] : '', maxDate: dates.length ? dates[dates.length - 1] : '' };
+}
+function shiftCountFrom(fromDate) {
+  const from = isValidDateStr(fromDate) ? fromDate : today();
+  let n = 0;
+  state.schedules.forEach(sc => {
+    if (sc.status !== 'planned' || sc.orphaned || sc.date < from || scheduleIsDue(sc)) return;
+    const task = state.tasks.find(t => t.id === sc.taskId);
+    if (task && !task.done && !task.archived) n += 1;
+  });
+  return n;
 }
 function shiftSchedulesFrom(fromDate, opts) {
   const o = opts || {};
   const pv = shiftPreview(fromDate);
-  const out = { ok: true, moved: 0, skipped: pv.skipped.length, conflicts: pv.conflicts,
+  const out = { ok: true, moved: 0, skipped: pv.skipped.length, conflicts: pv.conflicts, restLanding: pv.restLanding,
     duplicates: pv.duplicates.length, errors: [], from: pv.from,
     minDate: pv.minDate, maxDate: pv.maxDate };
   if (!pv.count) { out.ok = false; out.error = '所选日期之后没有可推迟的未完成计划'; return out; }
@@ -5268,6 +5332,7 @@ function openModal(id, initialFocusId) {
   }
   _openModalEl = modal;
   modal.classList.add('open');
+  if (document.body && document.body.style) document.body.style.overflow = 'hidden';
   const initial = initialFocusId ? document.getElementById(initialFocusId) : null;
   const target = initial || modalFocusable(modal)[0]
     || (typeof modal.querySelector === 'function' ? modal.querySelector('.modal-box') : null);
@@ -5279,13 +5344,19 @@ function closeModal(idOrEl) {
   if (!modal) return;
   modal.classList.remove('open');
   if (_openModalEl === modal) _openModalEl = null;
+  if (!_openModalEl && document.body && document.body.style) document.body.style.overflow = '';
   const back = _modalReturnFocus;
   _modalReturnFocus = null;
   if (back && typeof back.focus === 'function') { try { back.focus(); } catch (_) {} }
 }
 document.addEventListener('keydown', e => {
   if (!_openModalEl) return;
-  if (e.key === 'Escape') { e.preventDefault(); closeModal(_openModalEl); return; }
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    if (_openModalEl.id === 'generatePlanModal' && typeof cancelGeneratePlanModal === 'function') cancelGeneratePlanModal();
+    else closeModal(_openModalEl);
+    return;
+  }
   if (e.key !== 'Tab') return;
   const items = modalFocusable(_openModalEl);
   if (!items.length) { e.preventDefault(); return; }
@@ -5369,6 +5440,7 @@ function renameSubject(subjectId, nextName) {
   if (!subj) return { ok: false, error: '科目不存在' };
   const clean = String(nextName || '').trim();
   if (!clean) return { ok: false, error: '科目名称不能为空' };
+  if (clean.length > 24) return { ok: false, error: '科目名称不能超过 24 个字' };
   if (clean === subj.name) return { ok: true, unchanged: true, subject: subj };
   if (state.subjects.some(x => x.id !== subj.id && x.name === clean)) {
     return { ok: false, error: `科目「${clean}」已存在` };
@@ -5430,6 +5502,9 @@ function applyTheme() {
   const c = /^#[0-9a-f]{6}$/i.test(raw) ? raw : (theme === 'night' ? '#D5AD68' : '#355B50');
   state.settings.color = c;
   document.documentElement.style.setProperty('--accent', c);
+  const _r = parseInt(c.slice(1, 3), 16) / 255, _g = parseInt(c.slice(3, 5), 16) / 255, _b = parseInt(c.slice(5, 7), 16) / 255;
+  const _lum = 0.2126 * _r + 0.7152 * _g + 0.0722 * _b;
+  document.documentElement.style.setProperty('--on-accent', _lum > 0.45 ? '#1c2b22' : '#ffffff');
   document.documentElement.style.setProperty('--soft', c + '20');
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.content = theme === 'night' ? '#17231F' : theme === 'campus' ? '#EEF3EC' : '#F5F1E8';
@@ -5750,7 +5825,7 @@ function renderTodayPlan() {
           : '')
       : '还没有计划，点一下自动安排';
   }
-  const shiftCount = shiftPreview(today()).count;
+  const shiftCount = shiftCountFrom(today());
   const autoCount = autoSchedulesFrom(today()).length;
   const lastShift = getPlanSettings().lastShift;
   const undoCount = lastShift && Array.isArray(lastShift.items) ? lastShift.items.length : 0;
@@ -5784,7 +5859,7 @@ function renderTodayPlan() {
           <div class="plan-main">
             <div class="plan-name">${escapeHtml(sc.taskName || (task && task.name) || '未命名任务')}</div>
             <div class="plan-meta"><span>已专注 ${fmtMin(progress)} / 计划 ${fmtMin(sc.plannedMinutes)}</span>
-              ${reviewBadgeHTML(sc)}
+              ${reviewBadgeHTML(sc)}${staleBadgeHTML(sc)}
               <span class="tag ${sc.status === 'done' ? 'plan-status-done' : sc.status === 'skipped' ? 'plan-status-skipped' : ''}">${escapeHtml(statusLabel[sc.status] || sc.status)}</span></div>
           </div>
           <div class="plan-actions">
@@ -5850,7 +5925,7 @@ function planRowHTML(sc, dateStr) {
       <div class="plan-meta">
         <span class="subj-pill"><span class="subj-dot" style="background:${escapeHtml(getSubjectColor(sc.subjectId || sc.subject))}"></span>${escapeHtml(getSubjectDisplayName(sc))}</span>
         <span>${escapeHtml(modeText)}</span><span>已专注 ${fmtMin(progress)} / 计划 ${fmtMin(sc.plannedMinutes)}</span>
-        ${reviewBadgeHTML(sc)}
+        ${reviewBadgeHTML(sc)}${staleBadgeHTML(sc)}
         ${due ? '<span class="tag overdue">已逾期</span>' : ''}
         ${sc.orphaned ? '<span class="tag">原任务已删除</span>' : ''}
         <span class="tag ${sc.status === 'done' ? 'plan-status-done' : sc.status === 'planned' ? '' : 'plan-status-skipped'}">${escapeHtml(PLAN_STATUS_LABEL[sc.status] || sc.status)}</span>
@@ -5876,7 +5951,7 @@ function renderPlanDay() {
   const groups = groupSchedulesBySubject(sum.plans);
   const pendingGroups = groups.map(g => ({ ...g, items: g.items.filter(sc => sc.status === 'planned') }))
     .filter(g => g.items.length);
-  const dayShiftCount = dateStr >= today() ? shiftPreview(dateStr).count : 0;
+  const dayShiftCount = dateStr >= today() ? shiftCountFrom(dateStr) : 0;
   const dayAutoCount = dateStr >= today() ? autoSchedulesFrom(dateStr).length : 0;
   const dayLastShift = getPlanSettings().lastShift;
   const dayUndoCount = dayLastShift && Array.isArray(dayLastShift.items) ? dayLastShift.items.length : 0;
@@ -6295,6 +6370,7 @@ document.addEventListener('click', e => {
 });
 /* 一键生成确认弹窗：起始日（18:00 后默认明天）、休息日、自适应配比预览 */
 let genStartChoice = 'today';
+let _genSettingsSnapshot = null; // 设置页打开生成弹窗前的设置快照，取消时恢复，避免未保存改动被静默持久化
 function generateStartDate() {
   return genStartChoice === 'tomorrow' ? addDaysToDateStr(today(), 1) : today();
 }
@@ -6319,6 +6395,10 @@ function renderGeneratePlanSummary() {
       ? `冲刺期（至 ${plan.sprintEndDate}）自控优先，之后切日常配比。` : '按日常配比安排。',
     '已有同一任务同一天的计划会跳过，不会覆盖或删除任何已有计划。'
   ];
+  const _ls = plan.lastShift;
+  if (_ls && _ls.items && _ls.items.some(it => it.from >= today())) {
+    lines.push('注意：近期有整体推迟记录，本次生成会把推迟空出的日期重新填满；如不想重复，请先撤销推迟或取消生成。');
+  }
   if (adaptiveOn) {
     const adj = planAdaptiveAdjustments(today());
     if (!adj.hasData) {
@@ -6357,8 +6437,8 @@ function readPlanSettingsForm() {
     review: !!document.getElementById('planReview').checked,
     lastShift: getPlanSettings().lastShift // 表单不编辑推迟记录，保存设置时保留
   };
-  document.querySelectorAll('[data-plan-ratio]').forEach(inp => { plan.ratios[inp.dataset.planRatio] = inp.value; });
-  document.querySelectorAll('[data-plan-sprint-ratio]').forEach(inp => { plan.sprintRatios[inp.dataset.planSprintRatio] = inp.value; });
+  document.querySelectorAll('[data-plan-ratio]').forEach(inp => { plan.ratios[inp.dataset.planRatio] = inp.value === '' ? 0 : inp.value; });
+  document.querySelectorAll('[data-plan-sprint-ratio]').forEach(inp => { plan.sprintRatios[inp.dataset.planSprintRatio] = inp.value === '' ? 0 : inp.value; });
   return normalizePlanSettings(plan);
 }
 document.getElementById('generatePlanForm').addEventListener('submit', e => {
@@ -6366,15 +6446,27 @@ document.getElementById('generatePlanForm').addEventListener('submit', e => {
   const adaptiveOn = !!document.getElementById('genAdaptive').checked;
   getPlanSettings().adaptive = adaptiveOn; // 记住本次选择，下次默认一致
   const r = generateAutoPlan(14, generateStartDate(), { adaptive: adaptiveOn });
+  _genSettingsSnapshot = null; // 已确认生成，设置改动随生成一并保存
   if (!save()) return;
   closeModal('generatePlanModal');
-  toast(r.created
+  toast((r.created
     ? `已生成 ${r.created} 条计划（${fmtDateCN(r.startDate)} 至 ${fmtDateCN(r.endDate)}）${r.skipped ? `，跳过已有 ${r.skipped} 条` : ''}`
-    : (r.skipped ? '这 14 个学习日已有计划，没有重复生成' : '没有生成计划，请检查配比是否都为 0'));
+    : (r.skipped ? '这 14 个学习日已有计划，没有重复生成' : '没有生成计划，请检查配比是否都为 0'))
+    + (r.reactivatedSubjects && r.reactivatedSubjects.length ? `；已重新启用科目：${r.reactivatedSubjects.join('、')}` : '')
+    + (r.errors.length ? `；${r.errors.length} 条生成失败：${r.errors[0]}` : ''));
 });
 document.getElementById('genAdaptive').addEventListener('change', renderGeneratePlanSummary);
+function cancelGeneratePlanModal() {
+  if (_genSettingsSnapshot) {
+    state.settings.plan = _genSettingsSnapshot.plan;
+    state.settings.dailyGoal = _genSettingsSnapshot.dailyGoal;
+    _genSettingsSnapshot = null;
+    renderSettings();
+  }
+  closeModal('generatePlanModal');
+}
 document.getElementById('generatePlanModal').addEventListener('click', e => {
-  if (e.target === e.currentTarget) closeModal('generatePlanModal');
+  if (e.target === e.currentTarget) cancelGeneratePlanModal();
 });
 document.addEventListener('click', e => {
   const t = e.target;
@@ -6382,6 +6474,8 @@ document.addEventListener('click', e => {
   const genBtn = t.closest('[data-plan-generate]');
   if (genBtn) {
     if (genBtn.dataset.planGenerate === 'settings') {
+      _genSettingsSnapshot = { plan: JSON.parse(JSON.stringify(getPlanSettings())),
+        dailyGoal: state.settings.dailyGoal };
       state.settings.plan = readPlanSettingsForm();
       // 每日总时长与首页「今日学习目标」保持同一口径，避免一个 4 小时一个 6 小时
       state.settings.dailyGoal = Math.min(24, Math.max(0.5, state.settings.plan.dailyMinutes / 60));
@@ -6395,7 +6489,7 @@ document.addEventListener('click', e => {
     renderGeneratePlanSummary();
     return;
   }
-  if (t.closest('#closeGeneratePlanModal')) { closeModal('generatePlanModal'); return; }
+  if (t.closest('#closeGeneratePlanModal')) { cancelGeneratePlanModal(); return; }
   if (t.closest('[data-plan-carry-partial]')) {
     const groups = overduePlanGroups();
     if (!groups.partial.length) return;
@@ -6403,7 +6497,7 @@ document.addEventListener('click', e => {
     const r = carryOverPartial();
     if (!save()) return;
     toast(r.carried
-      ? `已结转 ${r.carried} 条剩余共 ${fmtMin(r.remainingMinutes)} 到今天`
+      ? `已结转 ${r.carried} 条剩余共 ${fmtMin(r.remainingMinutes)} 到今天${r.errors.length ? `；${r.errors.length} 条失败：${r.errors[0]}` : ''}`
       : '结转失败：' + (r.errors[0] || '请稍后重试'));
     return;
   }
@@ -6411,7 +6505,8 @@ document.addEventListener('click', e => {
   if (undoShiftBtn && !undoShiftBtn.disabled) {
     const ls = getPlanSettings().lastShift;
     if (!ls || !ls.items.length) { toast('没有可撤销的整体推迟记录'); return; }
-    if (!confirm(`撤销最近一次整体推迟，把 ${ls.items.length} 条计划移回原日期？\n已被改期、完成、跳过或取消的计划不会移回，会在结果中报告。`)) return;
+    const pastCount = ls.items.filter(it => it.from < today()).length;
+    if (!confirm(`撤销最近一次整体推迟，把 ${ls.items.length} 条计划移回原日期？\n已被改期、完成、跳过或取消的计划不会移回，会在结果中报告。${pastCount ? `\n注意：其中 ${pastCount} 条原日期已过去，移回后会立即成为逾期计划。` : ''}`)) return;
     let r = undoLastShift();
     if (!r.ok && r.needsConfirm) {
       const lines = r.conflicts.slice(0, 5).map(c =>
@@ -6432,7 +6527,7 @@ document.addEventListener('click', e => {
     const r = carryOverOverdue();
     if (!save()) return;
     toast(r.carried || r.closedOld
-      ? `已顺延 ${r.carried} 条到今天${r.skipped ? `，${r.skipped} 条今天已有计划` : ''}`
+      ? `已顺延 ${r.carried} 条到今天${r.skipped ? `，${r.skipped} 条今天已有计划` : ''}${r.errors.length ? `；${r.errors.length} 条失败：${r.errors[0]}` : ''}`
       : '顺延失败：' + (r.errors[0] || '请稍后重试'));
     return;
   }
@@ -6448,6 +6543,7 @@ document.addEventListener('click', e => {
     ];
     if (pv.skipped.length) notes.push(`另有 ${pv.skipped.length} 条已到期或任务已完成/归档，不能推迟，将保持原样。`);
     if (pv.duplicates.length) notes.push(`推迟后有 ${pv.duplicates.length} 条与目标日已有同任务计划同日，两条都会保留，时长不丢。`);
+    if (pv.restLanding) notes.push(`注意：其中 ${pv.restLanding} 条推迟后会落在休息日上（休息日也会有计划），如不想这样请先改休息日设置或取消。`);
     if (!confirm(notes.join('\n') + '\n继续吗？')) return;
     let allowConflict = false;
     if (pv.conflicts.length) {
@@ -6460,7 +6556,7 @@ document.addEventListener('click', e => {
     const r = shiftSchedulesFrom(from, { allowConflict });
     if (!r.ok) { shiftBtn.disabled = false; toast(r.error || '整体推迟失败'); return; }
     if (!save()) { shiftBtn.disabled = false; return; }
-    toast(`已整体推迟 ${r.moved} 条计划到明天起${r.skipped ? `，${r.skipped} 条不能推迟保持原样` : ''}${r.duplicates ? `，${r.duplicates} 条同日重复已保留` : ''}`);
+    toast(`已整体推迟 ${r.moved} 条计划到明天起${r.skipped ? `，${r.skipped} 条不能推迟保持原样` : ''}${r.duplicates ? `，${r.duplicates} 条同日重复已保留` : ''}${r.errors.length ? `；${r.errors.length} 条推迟失败：${r.errors[0]}` : ''}`);
     return;
   }
   const cancelAutoBtn = t.closest('[data-plan-cancel-auto]');
@@ -6644,7 +6740,7 @@ function editTask(id) {
   document.getElementById('taskDue').value = t.due || '';
   document.getElementById('taskEstimate').value = Number.isFinite(Number(t.estimate)) ? t.estimate : 30; // 预计 0 分钟是合法值，不能回退成 30（P2-2）
   document.getElementById('taskName').focus();
-  window.scrollTo({ top: document.getElementById('taskForm').getBoundingClientRect().top + window.scrollY - 80, behavior: 'smooth' });
+  window.scrollTo({ top: document.getElementById('taskForm').getBoundingClientRect().top + window.scrollY - 80, behavior: (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) ? 'auto' : 'smooth' });
 }
 document.getElementById('taskForm').onsubmit = e => {
   e.preventDefault();
@@ -6694,10 +6790,34 @@ function freshTimer(keepCycle = false) {
     planned: state.settings.focus * 60,
     taskId: '',
     subject: '',
+    subjectId: '',
     scheduleId: '',
     pomodoroCount: prevCount,
     daySeconds: {} // 本轮实际运行按日累计（暂停空档不计，P1-7）
   };
+}
+/* 计划关联有效性：仍待执行、任务一致；开始新一轮时还须是今天的计划
+   （已开始的跨午夜轮次按 sessionStartAt 日期放行，不误伤 23:50 开始的专注）。 */
+function validTimerScheduleId(scheduleId, taskId, sessionStartAt) {
+  if (!scheduleId) return '';
+  const plan = state.schedules.find(x => x.id === scheduleId);
+  if (!plan || plan.orphaned || plan.status !== 'planned') return '';
+  if ((plan.taskId || '') !== (taskId || '')) return '';
+  const task = state.tasks.find(x => x.id === plan.taskId);
+  if (!task || task.done || task.archived) return '';
+  if (plan.date === today()) return plan.id;
+  if (sessionStartAt && plan.date === localDateStr(new Date(sessionStartAt))) return plan.id;
+  return '';
+}
+/* 重建计时器时继承任务/科目/计划关联：休息结束、切模式、手动结束、恢复结算
+   都不能静默丢失 scheduleId，否则长计划无法靠连续番茄自动完成。 */
+function inheritTimerLink(next, prev) {
+  if (!next || !prev) return next;
+  next.taskId = resolveKeepTaskId(prev.taskId || '');
+  next.subject = prev.subject || '';
+  next.subjectId = prev.subjectId || '';
+  next.scheduleId = validTimerScheduleId(prev.scheduleId || '', next.taskId, null);
+  return next;
 }
 if (!state.timer) state.timer = freshTimer(false);
 if (typeof state.timer.pomodoroCount !== 'number') state.timer.pomodoroCount = 0;
@@ -6736,12 +6856,10 @@ function clock(s) {
 }
 function setMode(m) {
   if (state.timer.running) { toast('请先暂停或结束当前计时'); return; }
-  const keepTask = resolveKeepTaskId(state.timer.taskId || ''), keepSubj = state.timer.subject || '';
+  const prevTimer = state.timer;
   mode = m;
-  state.timer = freshTimer(true);
+  state.timer = inheritTimerLink(freshTimer(true), prevTimer);
   state.timer.mode = m;
-  state.timer.taskId = keepTask;
-  state.timer.subject = keepSubj;
   if (m === 'countdown' || m === 'pomodoro') {
     state.timer.remaining = state.settings.focus * 60;
     state.timer.planned = state.settings.focus * 60;
@@ -6973,10 +7091,11 @@ function startPause() {
       renderTimer();
       return;
     }
-    // P2-3：计划关联必须与当前任务一致且仍然有效，否则清空（不影响专注本身）
-    if (t.scheduleId) {
-      const plan = state.schedules.find(x => x.id === t.scheduleId);
-      if (!plan || plan.orphaned || plan.status === 'canceled' || (plan.taskId || '') !== (t.taskId || '')) t.scheduleId = '';
+    // P2-3：计划关联必须与当前任务一致、仍待执行且为今天的计划，否则清空
+    // （已开始的跨午夜轮次按开始日期放行；不影响专注本身）
+    if (t.scheduleId && !validTimerScheduleId(t.scheduleId, t.taskId, t.sessionStartAt)) {
+      t.scheduleId = '';
+      toast('原关联计划已不是今天的待执行计划，本轮按普通专注记录');
     }
   }
   t.running = true;
@@ -6987,12 +7106,9 @@ function startPause() {
 function exitBreakToFocus(msg) {
   const t = state.timer;
   const wasLong = t.phase === 'longBreak';
-  const keepTask = resolveKeepTaskId(t.taskId || ''), keepSubj = t.subject || '';
   const nextCount = wasLong ? 0 : (Number(t.pomodoroCount) || 0);
-  state.timer = freshTimer(false);
+  state.timer = inheritTimerLink(freshTimer(false), t);
   state.timer.mode = 'pomodoro';
-  state.timer.taskId = keepTask;
-  state.timer.subject = keepSubj;
   state.timer.pomodoroCount = nextCount;
   if (save()) toast(msg || (wasLong ? '长休息结束，已重置本轮番茄计数' : '休息结束，可以开始下一轮专注'));
 }
@@ -7013,7 +7129,7 @@ function finishTimer(manual = false, opts = {}) {
       ? secsOverride
       : (t.mode === 'stopwatch' ? currentElapsed() : (t.planned || state.settings.focus * 60) - currentRemaining());
     const minutes = Math.floor(secs / 60);
-    const keepTask = t.taskId || '', keepSubj = t.subject || '', keepSubjId = t.subjectId || '';
+    const keepTask = t.taskId || '', keepSubj = t.subject || '', keepSubjId = t.subjectId || '', keepSchedule = t.scheduleId || '';
     // 结算前捕获本轮真实模式：页面刚加载时全局 mode 还是默认值 pomodoro，
     // 恢复结算若读全局 mode，关页到期的倒计时会变回番茄钟（P1-6）。
     const timerMode = t.mode || mode;
@@ -7036,6 +7152,7 @@ function finishTimer(manual = false, opts = {}) {
       const linkedSchedule = (linkedPlan
         && !linkedPlan.orphaned
         && linkedPlan.status === 'planned'
+        && linkedPlan.date === localDateStr(startDateObj)
         && (linkedPlan.taskId || '') === (keepTask || '')
         && linkedTask
         && !linkedTask.done
@@ -7077,9 +7194,7 @@ function finishTimer(manual = false, opts = {}) {
       state.timer.mode = timerMode;
       // 自动跑完的番茄即使是恢复结算也计入本轮周期，只是不自动启动休息（P1-6）
       state.timer.pomodoroCount = timerMode === 'pomodoro' ? prevCount + 1 : prevCount;
-      state.timer.taskId = resolveKeepTaskId(keepTask);
-      state.timer.subject = keepSubj;
-      state.timer.subjectId = keepSubjId;
+      inheritTimerLink(state.timer, { taskId: keepTask, subject: keepSubj, subjectId: keepSubjId, scheduleId: keepSchedule });
       if (save()) {
         if (savedRecordMsg) toast(savedRecordMsg);
         toast('检测到上一轮计时已结束，已按计划结束时刻补记，计时器已回到空闲');
@@ -7102,8 +7217,11 @@ function finishTimer(manual = false, opts = {}) {
       t.elapsed = 0;
       t.remaining = breakSec;
       t.planned = breakSec;
-      // 本轮专注已结算，任务若已完成/已归档则不再带入休息阶段
+      // 本轮专注已结算，任务若已完成/已归档则不再带入休息阶段；
+      // 计划未达标仍待执行时保留关联，休息后下一轮继续累计进度
       t.taskId = resolveKeepTaskId(keepTask);
+      t.subjectId = keepSubjId;
+      t.scheduleId = validTimerScheduleId(keepSchedule, t.taskId, null);
       if (save()) {
         if (savedRecordMsg) toast(savedRecordMsg);
         toast(enterLong
@@ -7115,9 +7233,7 @@ function finishTimer(manual = false, opts = {}) {
 
     state.timer = freshTimer(true);
     state.timer.mode = timerMode;
-    state.timer.taskId = resolveKeepTaskId(keepTask);
-    state.timer.subject = keepSubj;
-    state.timer.subjectId = keepSubjId;
+    inheritTimerLink(state.timer, { taskId: keepTask, subject: keepSubj, subjectId: keepSubjId, scheduleId: keepSchedule });
     if (save() && savedRecordMsg) toast(savedRecordMsg);
   } finally {
     finishingGuard = false;
@@ -7130,11 +7246,9 @@ document.getElementById('skipBreakBtn').onclick = () => exitBreakToFocus('已跳
 document.getElementById('endBreakBtn').onclick = () => exitBreakToFocus('已提前结束休息，准备开始专注');
 document.getElementById('resetBtn').onclick = () => {
   if (state.timer.running && !confirm('计时正在进行，确定重置吗？')) return;
-  const keepTask = resolveKeepTaskId(state.timer.taskId || ''), keepSubj = state.timer.subject || '';
-  state.timer = freshTimer(true);
+  const prevTimer = state.timer;
+  state.timer = inheritTimerLink(freshTimer(true), prevTimer);
   state.timer.mode = mode;
-  state.timer.taskId = keepTask;
-  state.timer.subject = keepSubj;
   saveQuiet(); renderTimer();
 };
 
@@ -7352,8 +7466,14 @@ function drawSubjectPie(canvasId, entries, total) {
       ctx.lineTo(lx, ly); ctx.lineTo(lx + (isRight ? 12 : -12), ly);
       ctx.strokeStyle = 'rgba(255,255,255,.65)'; ctx.lineWidth = 1; ctx.stroke();
       ctx.fillStyle = '#fff'; ctx.font = '11px sans-serif';
-      ctx.textAlign = isRight ? 'left' : 'right'; ctx.textBaseline = 'middle';
-      ctx.fillText(`${item.name} ${pct.toFixed(1)}%`, lx + (isRight ? 15 : -15), ly);
+      ctx.textBaseline = 'middle';
+      // 小屏只标百分比（名称在下方图例），且按实测文本宽钳制，标签不被裁切
+      const label = w < 420 ? `${pct.toFixed(1)}%` : `${item.name} ${pct.toFixed(1)}%`;
+      const tw = ctx.measureText(label).width;
+      let tx = lx + (isRight ? 15 : -15);
+      tx = isRight ? Math.min(tx, w - tw - 2) : Math.max(tx, tw + 2);
+      ctx.textAlign = isRight ? 'left' : 'right';
+      ctx.fillText(label, tx, ly);
     }
     startAngle = endAngle;
   });

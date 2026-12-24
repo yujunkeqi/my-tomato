@@ -2083,6 +2083,128 @@ const tests = `
       && JSON.parse(localStorage.getItem(KEY)).settings.plan.review === true);
 
 
+    // ===== 整体检查批：数据往返不变量 / 连续番茄关联 / 复习身份 =====
+    currentPage = 'tasks'; // 隔离 resize 防抖的 drawBars 计数（save 只重绘当前页）
+    const ocAssertRoundTrip = name => {
+      const v = validateRawState(clone(state));
+      ok(name, v.ok, JSON.stringify(v.errors || []));
+    };
+    // P0：结转写入 closedBy=carryOver 后保存/重载/导入校验必须通过（防自锁）
+    resetPlanState();
+    const ocTask = ensurePlanTask(PLAN_SUBJECTS[0], '数学二·极限（武忠祥）', 120,
+      ensurePlanSubject(PLAN_SUBJECTS[0]).subject).task;
+    const ocOld = createSchedule({ taskId: ocTask.id, date: addDaysToDateStr(today(), -1),
+      mode: 'flexible', plannedMinutes: 120 }).schedule;
+    state.sessions.push({ id: 'sess_rt', date: addDaysToDateStr(today(), -1), minutes: 50,
+      mode: 'pomodoro', taskId: ocTask.id, subject: '数学二', subjectId: ocTask.subjectId,
+      taskName: ocTask.name, scheduleId: ocOld.id, isManual: false,
+      startedAt: new Date(Date.now() - 86400000).toISOString(), endedAt: new Date(Date.now() - 86300000).toISOString(),
+      createdAt: new Date().toISOString() });
+    carryOverPartial();
+    ocAssertRoundTrip('整体检查 结转后数据往返校验通过不自锁');
+    generateAutoPlan(3, today(), { adaptive: false });
+    ocAssertRoundTrip('整体检查 生成后数据往返校验通过');
+    shiftSchedulesFrom(today(), { allowConflict: true });
+    ocAssertRoundTrip('整体检查 整体推迟后数据往返校验通过');
+    undoLastShift({ allowConflict: true });
+    ocAssertRoundTrip('整体检查 撤销推迟后数据往返校验通过');
+    cancelAutoSchedules(today());
+    ocAssertRoundTrip('整体检查 批量取消后数据往返校验通过');
+
+    // P1：连续番茄完成长计划（休息结束不丢 scheduleId/subjectId，达标自动完成+复习）
+    resetPlanState();
+    state.settings.plan.review = true;
+    state.settings.plan.restDays = [];
+    state.settings.focus = 25;
+    const ocLongTask = ensurePlanTask(PLAN_SUBJECTS[0], '数学二·极限（武忠祥）', 50,
+      ensurePlanSubject(PLAN_SUBJECTS[0]).subject).task;
+    const longPlan = createSchedule({ taskId: ocLongTask.id, date: today(), mode: 'flexible',
+      plannedMinutes: 50, note: '自动安排' }).schedule;
+    state.timer = freshTimer(false);
+    Object.assign(state.timer, { taskId: ocLongTask.id, subject: '数学二', subjectId: ocLongTask.subjectId,
+      scheduleId: longPlan.id, planned: 1500, remaining: 0, elapsed: 1500,
+      sessionStartAt: Date.now() - 1500000, startedAt: Date.now() - 1500000, running: true });
+    finishTimer(false);
+    ok('整体检查 第一轮后进休息且保留计划关联',
+      isBreakPhase(state.timer) && state.timer.scheduleId === longPlan.id
+      && state.timer.subjectId === ocLongTask.subjectId && scheduleProgress(longPlan.id) === 25);
+    exitBreakToFocus('休息结束');
+    ok('整体检查 休息结束下一轮仍关联同一计划',
+      state.timer.scheduleId === longPlan.id && state.timer.taskId === ocLongTask.id
+      && state.timer.subjectId === ocLongTask.subjectId);
+    Object.assign(state.timer, { planned: 1500, remaining: 0, elapsed: 1500,
+      sessionStartAt: Date.now() - 1500000, startedAt: Date.now() - 1500000, running: true });
+    finishTimer(false);
+    ok('整体检查 连续番茄达标自动完成并生成复习',
+      findSchedule(longPlan.id).status === 'done'
+      && state.schedules.some(sc => isReviewSchedule(sc) && reviewInfoOf(sc).round === 1));
+    ocAssertRoundTrip('整体检查 连续番茄结算后数据往返校验通过');
+    // 非今天计划关联在开始/继承时被清掉
+    const stalePlan = createSchedule({ taskId: ocLongTask.id, date: addDaysToDateStr(today(), -1),
+      mode: 'flexible', plannedMinutes: 30 }).schedule;
+    ok('整体检查 昨天计划不能作为新一轮关联',
+      validTimerScheduleId(stalePlan.id, ocLongTask.id, null) === ''
+      && validTimerScheduleId(stalePlan.id, ocLongTask.id, Date.now() - 86400000) === stalePlan.id);
+
+    // 逾期复习结转/顺延保留复习身份；跳过复习后可重新生成
+    resetPlanState();
+    state.settings.plan.review = true;
+    state.settings.plan.restDays = [];
+    const ocReviewTask = ensurePlanTask(PLAN_SUBJECTS[2], '自动控制原理·期末复习（至第六章PID）', 210,
+      ensurePlanSubject(PLAN_SUBJECTS[2]).subject).task;
+    const rvOld = createSchedule({ taskId: ocReviewTask.id, date: addDaysToDateStr(today(), -1),
+      mode: 'flexible', plannedMinutes: 60,
+      note: '复习·第1轮（源计划 sch_src，基数 210 分钟）' }).schedule;
+    carryOverOverdue();
+    const rvNew = state.schedules.find(sc => sc.date === today() && sc.status === 'planned');
+    ok('整体检查 逾期复习顺延保留轮次身份',
+      rvNew && isReviewSchedule(rvNew) && reviewInfoOf(rvNew).round === 1);
+    ocAssertRoundTrip('整体检查 复习顺延后数据往返校验通过');
+    transitionSchedule(rvNew.id, 'skip');
+    const srcPlan = createSchedule({ taskId: ocReviewTask.id, date: today(), mode: 'flexible',
+      plannedMinutes: 210, note: '自动安排' }).schedule;
+    const doneSrc = transitionSchedule(srcPlan.id, 'done');
+    ok('整体检查 跳过复习后下次完成可重新生成同轮次',
+      doneSrc.review && doneSrc.review.created === true && doneSrc.review.round === 1);
+
+    // 手动安排过去日期拒绝；历史固定计划不挡冲突；推迟落休息日可预览
+    resetPlanState();
+    const ocManualTask = ensurePlanTask(PLAN_SUBJECTS[0], '数学二·极限（武忠祥）', 120,
+      ensurePlanSubject(PLAN_SUBJECTS[0]).subject).task;
+    ok('整体检查 手动安排过去日期被拒绝',
+      manualArrangeTask(ocManualTask.id, { date: addDaysToDateStr(today(), -1), mode: 'flexible', plannedMinutes: 60 }).ok === false);
+    const histFixed = createSchedule({ taskId: ocManualTask.id, date: today(), mode: 'fixed',
+      startTime: '09:00', endTime: '10:00' }).schedule;
+    transitionSchedule(histFixed.id, 'done');
+    const newFixed = manualArrangeTask(ocManualTask.id, { date: today(), mode: 'fixed',
+      startTime: '09:30', endTime: '10:30' });
+    ok('整体检查 与已完成固定计划重叠不要求冲突确认', newFixed.ok === true);
+    state.settings.plan.restDays = [new Date(today() + 'T12:00:00').getDay() === 6 ? 0
+      : new Date(today() + 'T12:00:00').getDay() + 1];
+    ok('整体检查 推迟预览报告落入休息日条数', shiftPreview(today()).restLanding >= 1);
+    // staleAutoDone 徽标
+    const staleSc = findSchedule(newFixed.schedule.id);
+    staleSc.staleAutoDone = true;
+    ok('整体检查 自动完成依据变化有徽标提示',
+      planRowHTML(staleSc, today()).includes('自动完成依据已变化'));
+    staleSc.staleAutoDone = false;
+    // 生成重新启用归档科目有报告；同名异科任务不复用
+    resetPlanState();
+    const archSubj = ensurePlanSubject(PLAN_SUBJECTS[0]).subject;
+    archSubj.archived = true; archSubj.enabled = false;
+    const otherSubj = ensurePlanSubject(PLAN_SUBJECTS[1]).subject;
+    state.tasks.push({ id: 'task_other_subj', name: '数学二·极限（武忠祥）', content: '',
+      subject: otherSubj.name, subjectId: otherSubj.id, priority: '普通', due: '',
+      estimate: 60, done: false, archived: false, completed: null, created: today() });
+    state.settings.plan.sprintEnabled = true;
+    const genReact = generateAutoPlan(1, today(), { adaptive: false });
+    ok('整体检查 生成报告重新启用科目且同名异科不复用',
+      genReact.reactivatedSubjects.includes('数学二')
+      && state.schedules.filter(sc => sc.note === '自动安排' && sc.subject === '数学二')
+        .every(sc => sc.taskId !== 'task_other_subj'));
+    ocAssertRoundTrip('整体检查 生成报告场景数据往返校验通过');
+    currentPage = 'home';
+
     Object.assign(state, savedParts);
     invalidateSessionIndex();
     refreshDiskBaseline();
@@ -2200,12 +2322,12 @@ async function runSwTests() {
   ok('E CACHE 已 bump 到 r4', swCode.includes("const CACHE = 'mytomato-r4'"));
   ok('P2-3 SW 预缓存单入口（无 ./ 重复）',
     swCode.includes("'./index.html'") && !/^\s*'\.\/',/m.test(swCode)
-    && swCode.includes("networkFirst(request, ['./index.html'])"));
+    && swCode.includes("networkFirst(request, ['./index.html'], event)"));
   ok('E 页面监听 SW 更新提示', html.includes('controllerchange') && html.includes('新版本已就绪'));
   ok('E 注册失败有提示', html.includes('离线功能未启用'));
   ok('P2-2 统计范围 5 列网格', html.includes('grid-template-columns:repeat(5,minmax(0,1fr))'));
   ok('P2-2 科目管理行用主题变量', html.includes('.subject-mgr-item{') && html.includes('background:var(--bg);'));
-  ok('P2-2 横幅玻璃拟态无深色实底', html.includes('background-color:rgba(255,252,245,.58)') && !html.includes('background-color:#33413a'));
+  ok('P2-2 横幅玻璃拟态无深色实底', html.includes('background-color:rgba(255,252,245,.32)') && !html.includes('background-color:#33413a'));
   ok('P2-2 PNG 页脚随画布高度', html.includes('70, c.height - 50'));
   ok('P2-4 弹窗语义 role/aria-modal/labelledby',
     (html.match(/role="dialog" aria-modal="true" aria-labelledby=/g) || []).length === 4);
@@ -2241,18 +2363,47 @@ async function runSwTests() {
     html.includes('.toast{bottom:calc(88px + env(safe-area-inset-bottom))}'));
   // 首页励志横幅玻璃拟态：半透明 + backdrop blur，不得回退深色实底
   ok('横幅玻璃质感 backdrop-filter 含 iOS 前缀',
-    html.includes('-webkit-backdrop-filter:blur(18px) saturate(1.25)')
-    && html.includes('backdrop-filter:blur(18px) saturate(1.25)'));
-  ok('横幅半透明背景且非深色实底',
-    html.includes('background-color:rgba(255,252,245,.58)')
+    html.includes('-webkit-backdrop-filter:blur(10px) saturate(1.15)')
+    && html.includes('backdrop-filter:blur(10px) saturate(1.15)'));
+  const bannerAlpha = Number((html.match(/\.motivation-banner\{[^}]*background-color:rgba\(255,252,245,([\d.]+)\)/) || [])[1]);
+  const bannerNightAlpha = Number((html.match(/data-theme="night"\] \.motivation-banner\{[^}]*background-color:rgba\(28,42,36,([\d.]+)\)/) || [])[1]);
+  ok('横幅半透明背景且非深色实底 alpha≤.40 透出背景',
+    bannerAlpha > 0 && bannerAlpha <= .40
+    && bannerNightAlpha > 0 && bannerNightAlpha <= .40
+    && html.includes('rgba(255,255,255,.08) 0%')
     && !html.includes('background-color:#33413a')
     && !html.includes('rgba(25,28,25,.74)'));
   ok('横幅深色文字与夜间玻璃样式',
     html.includes('.motivation-banner .banner-quote{color:#26332b')
     && html.includes(':root[data-theme="night"] .motivation-banner{')
-    && html.includes('background-color:rgba(28,42,36,.55)'));
+    && html.includes('background-color:rgba(28,42,36,.38)'));
   ok('横幅不再单独铺背景图遮住全局背景',
     !html.includes("bg === 'dream_shore' ? `url("));
+  // iOS Safari date/time 固有最小宽度撑开 grid 列：全局锁宽 + 容器列 minmax(0,1fr)
+  ok('date/time 输入框防溢出 box-sizing/max-width/min-width',
+    html.includes('input[type="date"],input[type="time"]{display:block;width:100%;max-width:100%;min-width:0;box-sizing:border-box}')
+    && html.includes('.field{display:grid;grid-template-columns:minmax(0,1fr)')
+    && html.includes('.field input,.field select,.field textarea{width:100%;max-width:100%;min-width:0;box-sizing:border-box;'));
+  ok('各处日期/表单容器列可收缩不溢出',
+    html.includes('.plan-date-nav input[type=date]{flex:1 1 140px;min-width:0;max-width:100%')
+    && html.includes('.form-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)')
+    && html.includes('.plan-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)')
+    && !html.includes('style="min-width:180px"'));
+  ok('整体检查 布局网格列可收缩与安全区',
+    html.includes('grid-template-columns:repeat(7,minmax(0,1fr))')
+    && html.includes('calc(76px + env(safe-area-inset-bottom))')
+    && html.includes('safe-area-inset-left'));
+  ok('整体检查 热区与弹窗滚动锁定',
+    html.includes('.task-title-btn{') && html.includes('min-height:44px;\n}')
+    && html.includes("document.body.style.overflow = 'hidden'")
+    && html.includes('.toast{position:fixed;bottom:26px;pointer-events:none'));
+  ok('整体检查 横幅文字区衬底与饼图标签钳制',
+    html.includes('rgba(255,252,245,.58) 100%')
+    && html.includes('ctx.measureText(label).width')
+    && html.includes("w < 420 ? `${pct.toFixed(1)}%`"));
+  ok('整体检查 SW 只接管首页导航且弱网后台更新',
+    swCode.includes("url.pathname.endsWith('/index.html')")
+    && swCode.includes('networkPromise.then'));
   const ORIGIN = 'https://example.com';
   const keyOf = k => {
     const raw = typeof k === 'string' ? k : k.url;

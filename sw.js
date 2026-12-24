@@ -122,17 +122,26 @@ async function putAll(cache, keys, response) {
 /* 网络优先：只有 ok 响应才写缓存；非 ok / 超时 / 断网时只要有缓存就回退缓存，
    避免服务器 404/500 或弱网把可用旧版挡在门外（P1-8/P1-9）。
    没有缓存时不设超时，宁可等网络也不能把首访误判为失败。 */
-async function networkFirst(request, cacheKeys) {
+async function networkFirst(request, cacheKeys, event) {
   const cache = await caches.open(CACHE);
   const cached = await matchFirst(cache, cacheKeys, request);
 
   let response = null;
+  const networkPromise = fetch(request);
   try {
     response = cached
-      ? await withTimeout(fetch(request), NETWORK_TIMEOUT_MS)
-      : await fetch(request);
+      ? await withTimeout(networkPromise, NETWORK_TIMEOUT_MS)
+      : await networkPromise;
   } catch (error) {
-    if (cached) return cached;
+    if (cached) {
+      // 弱网超时先回缓存，但原请求成功后仍后台写回，下次打开即新版
+      if (event && typeof event.waitUntil === 'function') {
+        event.waitUntil(networkPromise.then(async late => {
+          if (late && late.ok) await putAll(cache, cacheKeys, late);
+        }).catch(() => {}));
+      }
+      return cached;
+    }
     return new Response(
       'My Tomato 暂时无法加载，请检查是否已完成首次联网访问。',
       {
@@ -165,8 +174,11 @@ self.addEventListener('fetch', event => {
   }
 
   if (request.mode === 'navigate') {
+    // 只接管首页导航：同目录其他页面不得覆盖首页离线缓存
+    const isHome = url.pathname.endsWith('/') || url.pathname.endsWith('/index.html');
+    if (!isHome) return;
     event.respondWith(
-      networkFirst(request, ['./index.html'])
+      networkFirst(request, ['./index.html'], event)
     );
     return;
   }
@@ -177,7 +189,7 @@ self.addEventListener('fetch', event => {
 
   if (isManifest) {
     event.respondWith(
-      networkFirst(request, ['./manifest.webmanifest'])
+      networkFirst(request, ['./manifest.webmanifest'], event)
     );
     return;
   }
