@@ -2173,14 +2173,16 @@ const tests = `
       ensurePlanSubject(PLAN_SUBJECTS[0]).subject).task;
     ok('整体检查 手动安排过去日期被拒绝',
       manualArrangeTask(ocManualTask.id, { date: addDaysToDateStr(today(), -1), mode: 'flexible', plannedMinutes: 60 }).ok === false);
-    const histFixed = createSchedule({ taskId: ocManualTask.id, date: today(), mode: 'fixed',
+    // 固定时段放明天：放今天上午时，下午运行已到期、不可推迟，测试会随运行时刻翻转
+    const ocFixedDate = addDaysToDateStr(today(), 1);
+    const histFixed = createSchedule({ taskId: ocManualTask.id, date: ocFixedDate, mode: 'fixed',
       startTime: '09:00', endTime: '10:00' }).schedule;
     transitionSchedule(histFixed.id, 'done');
-    const newFixed = manualArrangeTask(ocManualTask.id, { date: today(), mode: 'fixed',
+    const newFixed = manualArrangeTask(ocManualTask.id, { date: ocFixedDate, mode: 'fixed',
       startTime: '09:30', endTime: '10:30' });
     ok('整体检查 与已完成固定计划重叠不要求冲突确认', newFixed.ok === true);
-    state.settings.plan.restDays = [new Date(today() + 'T12:00:00').getDay() === 6 ? 0
-      : new Date(today() + 'T12:00:00').getDay() + 1];
+    const ocRestDate = addDaysToDateStr(today(), 2);
+    state.settings.plan.restDays = [new Date(ocRestDate + 'T12:00:00').getDay()];
     ok('整体检查 推迟预览报告落入休息日条数', shiftPreview(today()).restLanding >= 1);
     // staleAutoDone 徽标
     const staleSc = findSchedule(newFixed.schedule.id);
